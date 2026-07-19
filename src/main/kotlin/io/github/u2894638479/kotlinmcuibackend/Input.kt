@@ -142,11 +142,12 @@ internal object Input : DslBackendInput {
 
         var charModsCallback: GLFWCharModsCallbackI? = null
         charModsCallback = GLFW.glfwSetCharModsCallback(window) { window,codepoint,mods ->
-            scope.launch {
-                context(glfwModsToKeyModifiers(mods)) {
-                    if(!top.charTyped(Char(codepoint))) {
-                        charModsCallback?.invoke(window,codepoint,mods)
-                    }
+            // Must process synchronously — GLFW 3.4 requires synchronous char
+            // handling for OS IME to activate. Coroutine dispatch prevents IME
+            // from detecting text input capability.
+            context(glfwModsToKeyModifiers(mods)) {
+                if(!top.charTyped(Char(codepoint))) {
+                    charModsCallback?.invoke(window,codepoint,mods)
                 }
             }
         }
