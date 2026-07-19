@@ -4,11 +4,15 @@ import io.github.u2894638479.kotlinmcui.backend.*
 import io.github.u2894638479.kotlinmcui.container.DslChild
 import io.github.u2894638479.kotlinmcui.container.DslDataStore
 import io.github.u2894638479.kotlinmcui.container.topComponent
+import io.github.u2894638479.kotlinmcui.input.KeyModifiers
 import io.github.u2894638479.kotlinmcui.dsl.DslFunction
 import io.github.u2894638479.kotlinmcui.math.px
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphicsExtractor
 import net.minecraft.client.gui.screens.Screen
+import net.minecraft.client.input.CharacterEvent
+import net.minecraft.client.input.KeyEvent
+import net.minecraft.client.input.PreeditEvent
 import net.minecraft.network.chat.Component
 
 typealias GuiGraphics = GuiGraphicsExtractor
@@ -45,6 +49,31 @@ object DefaultBackend : DslBackend<GuiGraphics, Screen>,
         override fun removed() { topComponent.children.remove(child!!) }
         override fun onClose() { dslScreen.close() }
         override fun isPauseScreen() = dataStore.pauseGame
+
+        override fun keyPressed(event: KeyEvent): Boolean {
+            context(glfwModsToKeyModifiers(event.modifiers())) {
+                dispatchKeyEvent(event, 1) // 1 = GLFW_PRESS
+            }
+            return true
+        }
+
+        override fun keyReleased(event: KeyEvent): Boolean {
+            context(glfwModsToKeyModifiers(event.modifiers())) {
+                dispatchKeyEvent(event, 0) // 0 = GLFW_RELEASE
+            }
+            return true
+        }
+
+        override fun charTyped(event: CharacterEvent): Boolean {
+            dispatchCharEvent(event, KeyModifiers())
+            return true
+        }
+
+        override fun preeditUpdated(event: PreeditEvent?): Boolean {
+            dispatchPreeditEvent(event)
+            return true
+        }
+
         override fun extractBackground(graphics: GuiGraphicsExtractor, mouseX: Int, mouseY: Int, a: Float) {}
     }
 

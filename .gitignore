@@ -42,4 +42,4 @@ replay_*.log
 .kotlin/
 .profileconfig.json
 
-runs/
+runs/.gradle/
