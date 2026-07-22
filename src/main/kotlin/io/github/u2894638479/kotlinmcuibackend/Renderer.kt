@@ -8,6 +8,7 @@ import io.github.u2894638479.kotlinmcui.image.ImageHolder
 import io.github.u2894638479.kotlinmcui.image.ImageStrategy
 import io.github.u2894638479.kotlinmcui.math.Color
 import io.github.u2894638479.kotlinmcui.math.Measure
+import io.github.u2894638479.kotlinmcui.math.Position
 import io.github.u2894638479.kotlinmcui.math.px
 import io.github.u2894638479.kotlinmcui.math.rect.*
 import io.github.u2894638479.kotlinmcui.math.transform.Transform
@@ -52,28 +53,30 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
 
     private fun VertexConsumer.color(color: Color) = setColor(color.rInt,color.gInt,color.bInt,color.aInt)
 
-    context(renderParam:GuiGraphics)
-    override fun fillRect(rect: Rect, color: Color) = fillRectGradient(rect,color,color,color,color)
-
     context(renderParam: GuiGraphics)
-    override fun fillRectGradient(rect: Rect, lt: Color, rt: Color, lb: Color, rb: Color) {
+    override fun renderVertices(vertices: List<Pair<Position, Color>>) {
+        if (vertices.size < 3) return
+        val pose = Matrix3x2f(renderParam.pose())
+        val floatVerts = vertices.map { it.first.x.pixelsOrElse<Float> { 0f } to it.first.y.pixelsOrElse<Float> { 0f } }
+        val colors = vertices.map { it.second }
+        val minX = floatVerts.minOf { it.first }; val maxX = floatVerts.maxOf { it.first }
+        val minY = floatVerts.minOf { it.second }; val maxY = floatVerts.maxOf { it.second }
+        val scissor = renderParam.scissorStack.peek()
         renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
-            val pose = Matrix3x2f(renderParam.pose())
-            val rect = rect.toFloat()
-            val scissor = renderParam.scissorStack.peek()
             override fun buildVertices(vertexConsumer: VertexConsumer) {
-                val rect = this.rect
-                vertexConsumer.addVertexWith2DPose(pose, rect.left,rect.top).color(lt)
-                vertexConsumer.addVertexWith2DPose(pose, rect.left,rect.bottom).color(lb)
-                vertexConsumer.addVertexWith2DPose(pose, rect.right,rect.bottom).color(rb)
-                vertexConsumer.addVertexWith2DPose(pose, rect.right,rect.top).color(rt)
+                // Triangle fan: vertices[0] as hub, then each consecutive pair
+                for (i in 1..<(vertices.size - 1)) {
+                    vertexConsumer.addVertexWith2DPose(pose, floatVerts[0].first, floatVerts[0].second).color(colors[0])
+                    vertexConsumer.addVertexWith2DPose(pose, floatVerts[i].first, floatVerts[i].second).color(colors[i])
+                    vertexConsumer.addVertexWith2DPose(pose, floatVerts[i + 1].first, floatVerts[i + 1].second).color(colors[i + 1])
+                }
             }
             override fun pipeline() = RenderPipelines.GUI
             override fun textureSetup() = TextureSetup.noTexture()
             override fun scissorArea() = scissor
             override fun bounds(): ScreenRectangle? {
-                val rect = ScreenRectangle(this.rect.left.toInt(),this.rect.top.toInt(),this.rect.width.toInt(),this.rect.height.toInt()).transformMaxBounds(pose)
-                return rect.intersection(scissor ?: return rect)
+                val r = ScreenRectangle(minX.toInt(), minY.toInt(), (maxX - minX).toInt(), (maxY - minY).toInt()).transformMaxBounds(pose)
+                return r.intersection(scissor ?: return r)
             }
         })
     }
