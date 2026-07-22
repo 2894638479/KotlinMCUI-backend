@@ -12,6 +12,7 @@ import io.github.u2894638479.kotlinmcui.math.px
 import io.github.u2894638479.kotlinmcui.math.rect.Rect
 import io.github.u2894638479.kotlinmcui.math.rect.toInt
 import io.github.u2894638479.kotlinmcui.text.CodePoints
+import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import net.minecraft.client.Minecraft
@@ -20,35 +21,43 @@ import org.lwjgl.glfw.*
 import org.lwjgl.glfw.GLFW.*
 import kotlin.io.path.Path
 
-/** Translate a GLFW key code to the framework's platform-neutral [Key]. */
-private fun glfwKeyToKey(glfwCode: Int): Key = when (glfwCode) {
-    GLFW_KEY_ENTER -> Key.ENTER
-    GLFW_KEY_ESCAPE -> Key.ESCAPE
-    GLFW_KEY_BACKSPACE -> Key.BACKSPACE
-    GLFW_KEY_DELETE -> Key.DELETE
-    GLFW_KEY_TAB -> Key.TAB
-    GLFW_KEY_LEFT -> Key.LEFT
-    GLFW_KEY_RIGHT -> Key.RIGHT
-    GLFW_KEY_UP -> Key.UP
-    GLFW_KEY_DOWN -> Key.DOWN
-    GLFW_KEY_HOME -> Key.HOME
-    GLFW_KEY_END -> Key.END
-    GLFW_KEY_PAGE_UP -> Key.PAGE_UP
-    GLFW_KEY_PAGE_DOWN -> Key.PAGE_DOWN
-    GLFW_KEY_INSERT -> Key.INSERT
-    GLFW_KEY_LEFT_SHIFT -> Key.LEFT_SHIFT
-    GLFW_KEY_RIGHT_SHIFT -> Key.RIGHT_SHIFT
-    GLFW_KEY_LEFT_CONTROL -> Key.LEFT_CTRL
-    GLFW_KEY_RIGHT_CONTROL -> Key.RIGHT_CTRL
-    GLFW_KEY_LEFT_ALT -> Key.LEFT_ALT
-    GLFW_KEY_RIGHT_ALT -> Key.RIGHT_ALT
-    GLFW_KEY_LEFT_SUPER -> Key.LEFT_SUPER
-    GLFW_KEY_RIGHT_SUPER -> Key.RIGHT_SUPER
-    in GLFW_KEY_A..GLFW_KEY_Z -> Key.custom(Key.A.code + (glfwCode - GLFW_KEY_A))
-    in GLFW_KEY_0..GLFW_KEY_9 -> Key.custom(Key.N0.code + (glfwCode - GLFW_KEY_0))
-    in GLFW_KEY_F1..GLFW_KEY_F25 -> Key.custom(Key.F1.code + (glfwCode - GLFW_KEY_F1))
-    else -> Key.custom(glfwCode)
+/** GLFW key code → [Key] code. Unmapped codes pass through as custom. */
+private val glfwToKey = Int2IntOpenHashMap().apply {
+    put(GLFW_KEY_ENTER, Key.ENTER.code)
+    put(GLFW_KEY_ESCAPE, Key.ESCAPE.code)
+    put(GLFW_KEY_BACKSPACE, Key.BACKSPACE.code)
+    put(GLFW_KEY_DELETE, Key.DELETE.code)
+    put(GLFW_KEY_TAB, Key.TAB.code)
+    put(GLFW_KEY_LEFT, Key.LEFT.code)
+    put(GLFW_KEY_RIGHT, Key.RIGHT.code)
+    put(GLFW_KEY_UP, Key.UP.code)
+    put(GLFW_KEY_DOWN, Key.DOWN.code)
+    put(GLFW_KEY_HOME, Key.HOME.code)
+    put(GLFW_KEY_END, Key.END.code)
+    put(GLFW_KEY_PAGE_UP, Key.PAGE_UP.code)
+    put(GLFW_KEY_PAGE_DOWN, Key.PAGE_DOWN.code)
+    put(GLFW_KEY_INSERT, Key.INSERT.code)
+    put(GLFW_KEY_LEFT_SHIFT, Key.LEFT_SHIFT.code)
+    put(GLFW_KEY_RIGHT_SHIFT, Key.RIGHT_SHIFT.code)
+    put(GLFW_KEY_LEFT_CONTROL, Key.LEFT_CTRL.code)
+    put(GLFW_KEY_RIGHT_CONTROL, Key.RIGHT_CTRL.code)
+    put(GLFW_KEY_LEFT_ALT, Key.LEFT_ALT.code)
+    put(GLFW_KEY_RIGHT_ALT, Key.RIGHT_ALT.code)
+    put(GLFW_KEY_LEFT_SUPER, Key.LEFT_SUPER.code)
+    put(GLFW_KEY_RIGHT_SUPER, Key.RIGHT_SUPER.code)
+    for (c in GLFW_KEY_A..GLFW_KEY_Z) put(c, Key.A.code + (c - GLFW_KEY_A))
+    for (c in GLFW_KEY_0..GLFW_KEY_9) put(c, Key.N0.code + (c - GLFW_KEY_0))
+    for (c in GLFW_KEY_F1..GLFW_KEY_F25) put(c, Key.F1.code + (c - GLFW_KEY_F1))
 }
+
+/** [Key] code → GLFW key code. Unmapped codes pass through as custom. */
+private val keyToGlfw = Int2IntOpenHashMap(glfwToKey).also { rev ->
+    rev.clear()
+    glfwToKey.forEach { k, v -> rev.put(v.toInt(), k.toInt()) }
+}
+
+/** Translate a GLFW key code to the framework's platform-neutral [Key]. */
+private fun glfwKeyToKey(glfwCode: Int) = Key(glfwToKey.getOrDefault(glfwCode, glfwCode))
 
 /** Translate a GLFW modifier bitmask to [KeyModifiers]. */
 private fun glfwModsToKeyModifiers(mods: Int) = KeyModifiers(
@@ -65,14 +74,7 @@ internal object Input : DslBackendInput {
     override var mouse = Position(0.px,0.px)
         private set
     override fun isKeyDown(key: Key): Boolean {
-        // Reverse-map Key back to a GLFW code for the query. Most keys map
-        // to a single GLFW code; letters/numbers/F-keys use offset mapping.
-        val glfwCode = when {
-            key.code in 30..55 -> GLFW_KEY_A + (key.code - Key.A.code)
-            key.code in 60..69 -> GLFW_KEY_0 + (key.code - Key.N0.code)
-            key.code in 70..94 -> GLFW_KEY_F1 + (key.code - Key.F1.code)
-            else -> key.code // Pass custom codes directly to GLFW
-        }
+        val glfwCode = keyToGlfw.getOrDefault(key.code, key.code)
         return GLFW.glfwGetKey(Minecraft.getInstance().window.handle(), glfwCode) == GLFW_PRESS
     }
 
