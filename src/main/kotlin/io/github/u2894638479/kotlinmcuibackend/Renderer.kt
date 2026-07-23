@@ -13,7 +13,7 @@ import io.github.u2894638479.kotlinmcui.math.Position
 import io.github.u2894638479.kotlinmcui.math.px
 import io.github.u2894638479.kotlinmcui.math.rect.*
 import io.github.u2894638479.kotlinmcui.math.transform.Transform
-import io.github.u2894638479.kotlinmcuibackend.mixin.Matrix3x2fMixin
+import io.github.u2894638479.kotlinmcuibackend.mixin.Matrix3x2fExt
 import io.github.u2894638479.kotlinmcui.text.DslFont
 import io.github.u2894638479.kotlinmcui.text.DslGlyph
 import io.github.u2894638479.kotlinmcui.text.DslRenderableChar
@@ -156,10 +156,10 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         renderParam.pose().pushMatrix()
         val next = transform.run {
             Matrix3x2f(m00, m10, m01, m11, m02, m12).also {
-                (it as Matrix3x2fMixin).`kotlinmcui$setRow3`(m20, m21, m22)
+                (it as Matrix3x2fExt).`kotlinmcui$setRow3`(m20, m21, m22)
             }
         }
-        (renderParam.pose() as Matrix3x2fMixin).`kotlinmcui$mul3x3`(next)
+        (renderParam.pose() as Matrix3x2fExt).`kotlinmcui$mul3x3`(next)
         try {
             block()
         } finally {
