@@ -1,9 +1,9 @@
-package io.github.u2894638479.kotlinmcuibackend.mixin;
+package io.github.u2894638479.kotlinmcuibackend;
 
 /**
  * Public interface for the extended 3×3 {@link org.joml.Matrix3x2f}.
- * Backend Kotlin code casts {@code renderParam.pose()} to this interface
- * to access the third-row methods injected by {@link Matrix3x2fMixin}.
+ * Kotlin code casts {@code renderParam.pose()} to this interface to
+ * access third-row methods injected by the Mixin.
  */
 public interface Matrix3x2fExt {
     void kotlinmcui$setRow3(float r0, float r1, float r2);

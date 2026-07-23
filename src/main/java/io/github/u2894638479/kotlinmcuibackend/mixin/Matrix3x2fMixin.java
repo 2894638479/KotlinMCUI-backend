@@ -1,5 +1,6 @@
 package io.github.u2894638479.kotlinmcuibackend.mixin;
 
+import io.github.u2894638479.kotlinmcuibackend.Matrix3x2fExt;
 import org.joml.Matrix3x2f;
 import org.joml.Vector2f;
 import org.spongepowered.asm.mixin.Mixin;
@@ -22,7 +23,7 @@ public abstract class Matrix3x2fMixin implements Matrix3x2fExt {
 
     @Shadow public float m00, m01;
     @Shadow public float m10, m11;
-    @Shadow public float m20, m21; // translation
+    @Shadow public float m20, m21;
 
     @Unique private float kotlinmcui_m02, kotlinmcui_m12, kotlinmcui_m22 = 1f;
 
@@ -64,22 +65,40 @@ public abstract class Matrix3x2fMixin implements Matrix3x2fExt {
         this.kotlinmcui_m22 = na02 * ob20 + na12 * ob21 + na22 * ob22;
     }
 
-    /**
-     * Intercept {@code transformPosition} to apply perspective division
-     * when the new third row is non-identity.
-     *
-     * <p>Formula: {@code x' = (m00*x + m10*y + m20) / w}
-     * where {@code w = kotlinmcui_m02*x + kotlinmcui_m12*y + kotlinmcui_m22}.
-     */
-    @Inject(method = "transformPosition(Lorg/joml/Vector2f;)Lorg/joml/Vector2f;",
-            at = @At("HEAD"), cancellable = true)
-    private void onTransformPosition(Vector2f v, CallbackInfoReturnable<Vector2f> cir) {
-        if (kotlinmcui_m02 == 0f && kotlinmcui_m12 == 0f && kotlinmcui_m22 == 1f) return;
+    // ── transformPosition overloads ──────────────────────────────────────
+
+    /** Apply perspective division to (x, y) if third row is non-identity. */
+    @Unique
+    private void kotlinmcui$applyProjection(Vector2f v) {
         float x = v.x, y = v.y;
         float w = kotlinmcui_m02 * x + kotlinmcui_m12 * y + kotlinmcui_m22;
-        if (w == 0f) return;
         v.x = (m00 * x + m10 * y + m20) / w;
         v.y = (m01 * x + m11 * y + m21) / w;
+    }
+
+    @Inject(method = "transformPosition(Lorg/joml/Vector2f;)Lorg/joml/Vector2f;",
+            at = @At("HEAD"), cancellable = true)
+    private void kotlinmcui$onTransformPosition(Vector2f v, CallbackInfoReturnable<Vector2f> cir) {
+        if (kotlinmcui_m02 == 0f && kotlinmcui_m12 == 0f && kotlinmcui_m22 == 1f) return;
+        kotlinmcui$applyProjection(v);
         cir.setReturnValue(v);
+    }
+
+    @Inject(method = "transformPosition(Lorg/joml/Vector2f;Lorg/joml/Vector2f;)Lorg/joml/Vector2f;",
+            at = @At("HEAD"), cancellable = true)
+    private void kotlinmcui$onTransformPosition(Vector2f v, Vector2f dest, CallbackInfoReturnable<Vector2f> cir) {
+        if (kotlinmcui_m02 == 0f && kotlinmcui_m12 == 0f && kotlinmcui_m22 == 1f) return;
+        dest.set(v);
+        kotlinmcui$applyProjection(dest);
+        cir.setReturnValue(dest);
+    }
+
+    @Inject(method = "transformPosition(FFLorg/joml/Vector2f;)Lorg/joml/Vector2f;",
+            at = @At("HEAD"), cancellable = true)
+    private void kotlinmcui$onTransformPosition(float x, float y, Vector2f dest, CallbackInfoReturnable<Vector2f> cir) {
+        if (kotlinmcui_m02 == 0f && kotlinmcui_m12 == 0f && kotlinmcui_m22 == 1f) return;
+        dest.set(x, y);
+        kotlinmcui$applyProjection(dest);
+        cir.setReturnValue(dest);
     }
 }
