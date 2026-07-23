@@ -1,5 +1,6 @@
 package io.github.u2894638479.kotlinmcuibackend
 
+import com.mojang.blaze3d.pipeline.RenderPipeline
 import com.mojang.blaze3d.vertex.VertexConsumer
 import io.github.u2894638479.kotlinmcui.backend.DslBackendRenderer
 import io.github.u2894638479.kotlinmcui.context.DslScaleContext
@@ -53,6 +54,16 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
 
     private fun VertexConsumer.color(color: Color) = setColor(color.rInt,color.gInt,color.bInt,color.aInt)
 
+    private val trianglePipeline by lazy {
+        RenderPipelines.register(
+            RenderPipeline.builder(RenderPipelines.GUI_SNIPPET)
+                .withPrimitiveTopology(com.mojang.blaze3d.PrimitiveTopology.TRIANGLES)
+                .withCull(false)
+                .withLocation("pipeline/kotlinmcui_triangles")
+                .build()
+        )
+    }
+
     context(renderParam: GuiGraphics)
     override fun renderVertices(vertices: List<Pair<Position, Color>>) {
         if (vertices.size < 3) return
@@ -64,14 +75,11 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         val scissor = renderParam.scissorStack.peek()
         renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
             override fun buildVertices(vertexConsumer: VertexConsumer) {
-                // Triangle fan: vertices[0] as hub, then each consecutive pair
-                for (i in 1..<(vertices.size - 1)) {
-                    vertexConsumer.addVertexWith2DPose(pose, floatVerts[0].first, floatVerts[0].second).color(colors[0])
+                for (i in vertices.indices) {
                     vertexConsumer.addVertexWith2DPose(pose, floatVerts[i].first, floatVerts[i].second).color(colors[i])
-                    vertexConsumer.addVertexWith2DPose(pose, floatVerts[i + 1].first, floatVerts[i + 1].second).color(colors[i + 1])
                 }
             }
-            override fun pipeline() = RenderPipelines.GUI
+            override fun pipeline() = trianglePipeline
             override fun textureSetup() = TextureSetup.noTexture()
             override fun scissorArea() = scissor
             override fun bounds(): ScreenRectangle? {
