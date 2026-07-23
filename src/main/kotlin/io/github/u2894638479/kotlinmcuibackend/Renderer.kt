@@ -64,6 +64,16 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         )
     }
 
+    private val texturedTrianglePipeline by lazy {
+        RenderPipelines.register(
+            RenderPipeline.builder(RenderPipelines.GUI_TEXTURED_SNIPPET)
+                .withPrimitiveTopology(com.mojang.blaze3d.PrimitiveTopology.TRIANGLES)
+                .withCull(false)
+                .withLocation("pipeline/kotlinmcui_textured_triangles")
+                .build()
+        )
+    }
+
     context(renderParam: GuiGraphics)
     override fun renderVertices(vertices: List<Pair<Position, Color>>) {
         if (vertices.size < 3) return
@@ -199,7 +209,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
                         .color(colors[i])
                 }
             }
-            override fun pipeline() = RenderPipelines.GUI_TEXTURED
+            override fun pipeline() = texturedTrianglePipeline
             override fun textureSetup() = TextureSetup.singleTexture(texture.textureView, texture.sampler)
             override fun scissorArea() = scissor
             override fun bounds(): ScreenRectangle? {

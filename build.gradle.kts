@@ -53,7 +53,7 @@ val branch = listOf(loader,loader_suffix)
 repositories {
     mavenCentral()
     maven("https://maven.fabricmc.net/")
-    maven("https://maven.terraformersmc.com")
+    maven("https://maven.terraformersmc.com/repository/maven-terraformers/")
     maven("https://jitpack.io")
 }
 
