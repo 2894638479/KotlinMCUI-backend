@@ -90,7 +90,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
             override fun pipeline() = trianglePipeline
             override fun textureSetup() = TextureSetup.noTexture()
             override fun scissorArea() = scissor
-            override fun bounds() = scissor
+            override fun bounds() = scissor ?: ScreenRectangle(0, 0, Int.MAX_VALUE, Int.MAX_VALUE)
         })
     }
 
@@ -203,7 +203,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
             override fun pipeline() = texturedTrianglePipeline
             override fun textureSetup() = TextureSetup.singleTexture(texture.textureView, texture.sampler)
             override fun scissorArea() = scissor
-            override fun bounds() = scissor
+            override fun bounds() = scissor ?: ScreenRectangle(0, 0, Int.MAX_VALUE, Int.MAX_VALUE)
         })
     }
 
