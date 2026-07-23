@@ -80,8 +80,6 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         val pose = Matrix3x2f(renderParam.pose())
         val floatVerts = vertices.map { it.first.x.pixelsOrElse<Float> { 0f } to it.first.y.pixelsOrElse<Float> { 0f } }
         val colors = vertices.map { it.second }
-        val minX = floatVerts.minOf { it.first }; val maxX = floatVerts.maxOf { it.first }
-        val minY = floatVerts.minOf { it.second }; val maxY = floatVerts.maxOf { it.second }
         val scissor = renderParam.scissorStack.peek()
         renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
             override fun buildVertices(vertexConsumer: VertexConsumer) {
@@ -92,10 +90,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
             override fun pipeline() = trianglePipeline
             override fun textureSetup() = TextureSetup.noTexture()
             override fun scissorArea() = scissor
-            override fun bounds(): ScreenRectangle? {
-                val r = ScreenRectangle(minX.toInt(), minY.toInt(), (maxX - minX).toInt(), (maxY - minY).toInt()).transformMaxBounds(pose)
-                return r.intersection(scissor ?: return r)
-            }
+            override fun bounds() = scissor
         })
     }
 
@@ -189,15 +184,11 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         val xs = FloatArray(n); val ys = FloatArray(n); val us = FloatArray(n); val vs = FloatArray(n)
         val imageW = image.width.pixelsOrElse<Float> { return }
         val imageH = image.height.pixelsOrElse<Float> { return }
-        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
-        var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
         for (i in 0 until n) {
             xs[i] = vertices[i].first.x.pixelsOrElse<Float> { return }
             ys[i] = vertices[i].first.y.pixelsOrElse<Float> { return }
             us[i] = uv[i].x.pixelsOrElse<Float> { return } / imageW
             vs[i] = uv[i].y.pixelsOrElse<Float> { return } / imageH
-            if (xs[i] < minX) minX = xs[i]; if (xs[i] > maxX) maxX = xs[i]
-            if (ys[i] < minY) minY = ys[i]; if (ys[i] > maxY) maxY = ys[i]
         }
         val colors = vertices.map { it.second }
         val scissor = renderParam.scissorStack.peek()
@@ -212,10 +203,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
             override fun pipeline() = texturedTrianglePipeline
             override fun textureSetup() = TextureSetup.singleTexture(texture.textureView, texture.sampler)
             override fun scissorArea() = scissor
-            override fun bounds(): ScreenRectangle? {
-                val r = ScreenRectangle(minX.toInt(), minY.toInt(), (maxX - minX).toInt(), (maxY - minY).toInt()).transformMaxBounds(pose)
-                return r.intersection(scissor ?: return r)
-            }
+            override fun bounds() = scissor
         })
     }
 
