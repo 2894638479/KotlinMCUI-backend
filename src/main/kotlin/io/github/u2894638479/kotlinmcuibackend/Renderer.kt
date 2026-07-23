@@ -13,7 +13,6 @@ import io.github.u2894638479.kotlinmcui.math.Position
 import io.github.u2894638479.kotlinmcui.math.px
 import io.github.u2894638479.kotlinmcui.math.rect.*
 import io.github.u2894638479.kotlinmcui.math.transform.Transform
-import io.github.u2894638479.kotlinmcui.math.transform.TransformStack
 import io.github.u2894638479.kotlinmcui.text.DslFont
 import io.github.u2894638479.kotlinmcui.text.DslGlyph
 import io.github.u2894638479.kotlinmcui.text.DslRenderableChar
@@ -39,8 +38,6 @@ import org.joml.Matrix3x2f
 import kotlin.math.roundToInt
 
 internal object Renderer: DslBackendRenderer<GuiGraphics> {
-    val transformStack = TransformStack()
-
     override val guiScale get() = Minecraft.getInstance().window.guiScale.toDouble()
     context(renderParam: GuiGraphics)
     override fun flush() = renderParam.nextStratum()
@@ -80,18 +77,14 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
     context(renderParam: GuiGraphics)
     override fun renderVertices(vertices: List<Pair<Position, Color>>) {
         if (vertices.size < 3) return
-        val t = transformStack.current
-        val floatVerts = vertices.map { transformStack.transform(it.first) }
+        val pose = Matrix3x2f(renderParam.pose())
+        val floatVerts = vertices.map { it.first.x.pixelsOrElse<Float> { 0f } to it.first.y.pixelsOrElse<Float> { 0f } }
         val colors = vertices.map { it.second }
         val scissor = renderParam.scissorStack.peek()
         renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
             override fun buildVertices(vertexConsumer: VertexConsumer) {
                 for (i in vertices.indices) {
-                    vertexConsumer.addVertex(
-                        floatVerts[i].x.pixelsOrElse<Float> { 0f },
-                        floatVerts[i].y.pixelsOrElse<Float> { 0f },
-                        0f
-                    ).color(colors[i])
+                    vertexConsumer.addVertexWith2DPose(pose, floatVerts[i].first, floatVerts[i].second).color(colors[i])
                 }
             }
             override fun pipeline() = trianglePipeline
@@ -159,7 +152,17 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
 
     context(renderParam: GuiGraphics)
     override fun withTransform(transform: Transform, block: () -> Unit) {
-        transformStack.with(transform) { block() }
+        renderParam.pose().pushMatrix()
+        renderParam.pose().mul(
+            transform.run {
+                Matrix3x2f(m00,m10, m01,m11, m02,m12)
+            }
+        )
+        try {
+            block()
+        } finally {
+            renderParam.pose().popMatrix()
+        }
     }
 
     context(renderParam: GuiGraphics)
@@ -176,12 +179,14 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
     override fun renderVertices(vertices: List<Pair<Position, Color>>, image: ImageHolder, uv: List<Position>) {
         if (image.isEmpty || vertices.size < 3) return
         val texture = Minecraft.getInstance().textureManager.getTexture(Identifier.tryParse(image.id) ?: return)
+        val pose = Matrix3x2f(renderParam.pose())
         val n = vertices.size
-        val transformed = vertices.map { transformStack.transform(it.first) }
-        val us = FloatArray(n); val vs = FloatArray(n)
+        val xs = FloatArray(n); val ys = FloatArray(n); val us = FloatArray(n); val vs = FloatArray(n)
         val imageW = image.width.pixelsOrElse<Float> { return }
         val imageH = image.height.pixelsOrElse<Float> { return }
         for (i in 0 until n) {
+            xs[i] = vertices[i].first.x.pixelsOrElse<Float> { return }
+            ys[i] = vertices[i].first.y.pixelsOrElse<Float> { return }
             us[i] = uv[i].x.pixelsOrElse<Float> { return } / imageW
             vs[i] = uv[i].y.pixelsOrElse<Float> { return } / imageH
         }
@@ -190,11 +195,9 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
             override fun buildVertices(vertexConsumer: VertexConsumer) {
                 for (i in 0 until n) {
-                    vertexConsumer.addVertex(
-                        transformed[i].x.pixelsOrElse<Float> { 0f },
-                        transformed[i].y.pixelsOrElse<Float> { 0f },
-                        0f
-                    ).setUv(us[i], vs[i]).color(colors[i])
+                    vertexConsumer.addVertexWith2DPose(pose, xs[i], ys[i])
+                        .setUv(us[i], vs[i])
+                        .color(colors[i])
                 }
             }
             override fun pipeline() = texturedTrianglePipeline
