@@ -10,88 +10,76 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
- * Extends {@link Matrix3x2f} with a third row (m20, m21, m22), making it
- * a de facto 3×3 matrix with perspective projection support.
+ * Extends {@link Matrix3x2f} (column-major: m00,m01 | m10,m11 | m20,m21)
+ * with a third row to support perspective projection.
  *
- * <p>The third row defaults to (0, 0, 1) — identity behaviour. Set via
- * {@link Matrix3x2fExt#kotlinmcui$setRow3}. The extension is accessed
- * by casting to {@link Matrix3x2fExt}:
- * <pre>{@code
- *   (Matrix3x2fExt) (Object) pose;
- *   ext.kotlinmcui$setRow3(m20, m21, m22);
- * }</pre>
+ * <p>New fields {@code kotlinmcui_m02}, {@code kotlinmcui_m12},
+ * {@code kotlinmcui_m22} represent the third-row Z-components.
+ * With m02=m12=0 and m22=1, behaviour is identical to the original.
  */
 @Mixin(Matrix3x2f.class)
 public abstract class Matrix3x2fMixin implements Matrix3x2fExt {
 
-    @Shadow public float m00;
-    @Shadow public float m01;
-    @Shadow public float m02;
-    @Shadow public float m10;
-    @Shadow public float m11;
-    @Shadow public float m12;
+    @Shadow public float m00, m01;
+    @Shadow public float m10, m11;
+    @Shadow public float m20, m21; // translation
 
-    @Unique
-    private float m20, m21, m22 = 1f;
+    @Unique private float kotlinmcui_m02, kotlinmcui_m12, kotlinmcui_m22 = 1f;
 
     @Override
     @Unique
     public void kotlinmcui$setRow3(float r0, float r1, float r2) {
-        this.m20 = r0;
-        this.m21 = r1;
-        this.m22 = r2;
+        this.kotlinmcui_m02 = r0;
+        this.kotlinmcui_m12 = r1;
+        this.kotlinmcui_m22 = r2;
     }
 
-    @Override
-    @Unique
-    public float kotlinmcui$m20() { return m20; }
-
-    @Override
-    @Unique
-    public float kotlinmcui$m21() { return m21; }
-
-    @Override
-    @Unique
-    public float kotlinmcui$m22() { return m22; }
+    @Override @Unique public float kotlinmcui$m20() { return kotlinmcui_m02; }
+    @Override @Unique public float kotlinmcui$m21() { return kotlinmcui_m12; }
+    @Override @Unique public float kotlinmcui$m22() { return kotlinmcui_m22; }
 
     @Override
     @Unique
     public void kotlinmcui$mul3x3(Matrix3x2f other) {
-        float nm00 = this.m00, nm01 = this.m01, nm02 = this.m02;
-        float nm10 = this.m10, nm11 = this.m11, nm12 = this.m12;
-        float nm20 = this.m20, nm21 = this.m21, nm22 = this.m22;
+        float na00 = m00, na01 = m01, na02 = kotlinmcui_m02;
+        float na10 = m10, na11 = m11, na12 = kotlinmcui_m12;
+        float na20 = m20, na21 = m21, na22 = kotlinmcui_m22;
 
         Matrix3x2fMixin om = (Matrix3x2fMixin) (Object) other;
-        float om00 = om.m00, om01 = om.m01, om02 = om.m02;
-        float om10 = om.m10, om11 = om.m11, om12 = om.m12;
-        float om20 = om.m20, om21 = om.m21, om22 = om.m22;
+        float ob00 = om.m00, ob01 = om.m01, ob02 = om.kotlinmcui_m02;
+        float ob10 = om.m10, ob11 = om.m11, ob12 = om.kotlinmcui_m12;
+        float ob20 = om.m20, ob21 = om.m21, ob22 = om.kotlinmcui_m22;
 
-        this.m00 = nm00 * om00 + nm01 * om10 + nm02 * om20;
-        this.m01 = nm00 * om01 + nm01 * om11 + nm02 * om21;
-        this.m02 = nm00 * om02 + nm01 * om12 + nm02 * om22;
+        // C = A * B  (column-major 3×3)
+        this.m00 = na00 * ob00 + na10 * ob01 + na20 * ob02;
+        this.m01 = na01 * ob00 + na11 * ob01 + na21 * ob02;
+        this.kotlinmcui_m02 = na02 * ob00 + na12 * ob01 + na22 * ob02;
 
-        this.m10 = nm10 * om00 + nm11 * om10 + nm12 * om20;
-        this.m11 = nm10 * om01 + nm11 * om11 + nm12 * om21;
-        this.m12 = nm10 * om02 + nm11 * om12 + nm12 * om22;
+        this.m10 = na00 * ob10 + na10 * ob11 + na20 * ob12;
+        this.m11 = na01 * ob10 + na11 * ob11 + na21 * ob12;
+        this.kotlinmcui_m12 = na02 * ob10 + na12 * ob11 + na22 * ob12;
 
-        this.m20 = nm20 * om00 + nm21 * om10 + nm22 * om20;
-        this.m21 = nm20 * om01 + nm21 * om11 + nm22 * om21;
-        this.m22 = nm20 * om02 + nm21 * om12 + nm22 * om22;
+        this.m20 = na00 * ob20 + na10 * ob21 + na20 * ob22;
+        this.m21 = na01 * ob20 + na11 * ob21 + na21 * ob22;
+        this.kotlinmcui_m22 = na02 * ob20 + na12 * ob21 + na22 * ob22;
     }
 
     /**
-     * Intercept {@code transformPosition} to apply perspective division.
-     * The standard 2D transform is (m00*x+m01*y+m02, m10*x+m11*y+m12).
-     * With the third row, we divide by w = m20*x+m21*y+m22.
+     * Intercept {@code transformPosition} to apply perspective division
+     * when the new third row is non-identity.
+     *
+     * <p>Formula: {@code x' = (m00*x + m10*y + m20) / w}
+     * where {@code w = kotlinmcui_m02*x + kotlinmcui_m12*y + kotlinmcui_m22}.
      */
-    @Inject(method = "transformPosition(Lorg/joml/Vector2f;)Lorg/joml/Vector2f;", at = @At("HEAD"), cancellable = true)
+    @Inject(method = "transformPosition(Lorg/joml/Vector2f;)Lorg/joml/Vector2f;",
+            at = @At("HEAD"), cancellable = true)
     private void onTransformPosition(Vector2f v, CallbackInfoReturnable<Vector2f> cir) {
-        if (m20 == 0f && m21 == 0f && m22 == 1f) return; // no projection — use default
+        if (kotlinmcui_m02 == 0f && kotlinmcui_m12 == 0f && kotlinmcui_m22 == 1f) return;
         float x = v.x, y = v.y;
-        float w = m20 * x + m21 * y + m22;
+        float w = kotlinmcui_m02 * x + kotlinmcui_m12 * y + kotlinmcui_m22;
         if (w == 0f) return;
-        v.x = (m00 * x + m01 * y + m02) / w;
-        v.y = (m10 * x + m11 * y + m12) / w;
+        v.x = (m00 * x + m10 * y + m20) / w;
+        v.y = (m01 * x + m11 * y + m21) / w;
         cir.setReturnValue(v);
     }
 }
