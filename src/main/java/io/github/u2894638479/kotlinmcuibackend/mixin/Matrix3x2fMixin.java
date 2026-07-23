@@ -3,6 +3,7 @@ package io.github.u2894638479.kotlinmcuibackend.mixin;
 import io.github.u2894638479.kotlinmcuibackend.Matrix3x2fExt;
 import org.joml.Matrix3x2f;
 import org.joml.Vector2f;
+import org.joml.Vector2fc;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
@@ -84,9 +85,9 @@ public abstract class Matrix3x2fMixin implements Matrix3x2fExt {
         cir.setReturnValue(v);
     }
 
-    @Inject(method = "transformPosition(Lorg/joml/Vector2f;Lorg/joml/Vector2f;)Lorg/joml/Vector2f;",
+    @Inject(method = "transformPosition(Lorg/joml/Vector2fc;Lorg/joml/Vector2f;)Lorg/joml/Vector2f;",
             at = @At("HEAD"), cancellable = true)
-    private void kotlinmcui$onTransformPosition(Vector2f v, Vector2f dest, CallbackInfoReturnable<Vector2f> cir) {
+    private void kotlinmcui$onTransformPosition(Vector2fc v, Vector2f dest, CallbackInfoReturnable<Vector2f> cir) {
         if (kotlinmcui_m02 == 0f && kotlinmcui_m12 == 0f && kotlinmcui_m22 == 1f) return;
         dest.set(v);
         kotlinmcui$applyProjection(dest);
