@@ -171,26 +171,42 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
     }
 
     context(renderParam: GuiGraphics)
-    override fun renderImage(image: ImageHolder, rect: Rect, uv: Rect, color: Color) {
-        if(image.isEmpty) return
-        val rectI = rect.toInt().ifEmpty { return }
-        val location = Identifier.tryParse(image.id) ?: return
-        val texture = Minecraft.getInstance().textureManager.getTexture(location)
+    override fun renderVertices(vertices: List<Pair<Position, Color>>, image: ImageHolder, uv: List<Position>) {
+        if (image.isEmpty || vertices.size < 3) return
+        val texture = Minecraft.getInstance().textureManager.getTexture(Identifier.tryParse(image.id) ?: return)
         val pose = Matrix3x2f(renderParam.pose())
-        renderParam.guiRenderState.addGuiElement(
-            BlitRenderState(
-                RenderPipelines.GUI_TEXTURED,
-                TextureSetup.singleTexture(texture.textureView, texture.sampler),
-                pose,
-                rectI.left,rectI.top,rectI.right,rectI.bottom,
-                uv.left.div(image.width).toFloat(),
-                uv.right.div(image.width).toFloat(),
-                uv.top.div(image.height).toFloat(),
-                uv.bottom.div(image.height).toFloat(),
-                color.argbInt,
-                renderParam.scissorStack.peek()
-            )
-        )
+        val n = vertices.size
+        val xs = FloatArray(n); val ys = FloatArray(n); val us = FloatArray(n); val vs = FloatArray(n)
+        val imageW = image.width.pixelsOrElse<Float> { return }
+        val imageH = image.height.pixelsOrElse<Float> { return }
+        var minX = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE
+        var minY = Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
+        for (i in 0 until n) {
+            xs[i] = vertices[i].first.x.pixelsOrElse<Float> { return }
+            ys[i] = vertices[i].first.y.pixelsOrElse<Float> { return }
+            us[i] = uv[i].x.pixelsOrElse<Float> { return } / imageW
+            vs[i] = uv[i].y.pixelsOrElse<Float> { return } / imageH
+            if (xs[i] < minX) minX = xs[i]; if (xs[i] > maxX) maxX = xs[i]
+            if (ys[i] < minY) minY = ys[i]; if (ys[i] > maxY) maxY = ys[i]
+        }
+        val colors = vertices.map { it.second }
+        val scissor = renderParam.scissorStack.peek()
+        renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
+            override fun buildVertices(vertexConsumer: VertexConsumer) {
+                for (i in 0 until n) {
+                    vertexConsumer.addVertexWith2DPose(pose, xs[i], ys[i])
+                        .setUv(us[i], vs[i])
+                        .color(colors[i])
+                }
+            }
+            override fun pipeline() = RenderPipelines.GUI_TEXTURED
+            override fun textureSetup() = TextureSetup.singleTexture(texture.textureView, texture.sampler)
+            override fun scissorArea() = scissor
+            override fun bounds(): ScreenRectangle? {
+                val r = ScreenRectangle(minX.toInt(), minY.toInt(), (maxX - minX).toInt(), (maxY - minY).toInt()).transformMaxBounds(pose)
+                return r.intersection(scissor ?: return r)
+            }
+        })
     }
 
     val sc = object: Screen(Component.literal("")){
