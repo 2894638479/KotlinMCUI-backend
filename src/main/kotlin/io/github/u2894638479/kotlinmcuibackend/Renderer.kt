@@ -55,16 +55,6 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
 
     private fun VertexConsumer.color(color: Color) = setColor(color.rInt,color.gInt,color.bInt,color.aInt)
 
-    /** Snapshot the current pose including the Mixin third row. */
-    context(renderParam: GuiGraphics)
-    private fun copyPose(): Matrix3x2f {
-        val src = renderParam.pose()
-        val copy = Matrix3x2f(src)
-        val ext = src as Matrix3x2fExt
-        (copy as Matrix3x2fExt).`kotlinmcui$setRow3`(ext.`kotlinmcui$m20`(), ext.`kotlinmcui$m21`(), ext.`kotlinmcui$m22`())
-        return copy
-    }
-
     private val trianglePipeline by lazy {
         RenderPipelines.register(
             RenderPipeline.builder(RenderPipelines.GUI_SNIPPET)
@@ -88,7 +78,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
     context(renderParam: GuiGraphics)
     override fun renderVertices(vertices: List<Pair<Position, Color>>) {
         if (vertices.size < 3) return
-        val pose = copyPose()
+        val pose = Matrix3x2f(renderParam.pose())
         val floatVerts = vertices.map { it.first.x.pixelsOrElse<Float> { 0f } to it.first.y.pixelsOrElse<Float> { 0f } }
         val colors = vertices.map { it.second }
         val scissor = renderParam.scissorStack.peek()
@@ -191,7 +181,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
     override fun renderVertices(vertices: List<Pair<Position, Color>>, image: ImageHolder, uv: List<Position>) {
         if (image.isEmpty || vertices.size < 3) return
         val texture = Minecraft.getInstance().textureManager.getTexture(Identifier.tryParse(image.id) ?: return)
-        val pose = copyPose()
+        val pose = Matrix3x2f(renderParam.pose())
         val n = vertices.size
         val xs = FloatArray(n); val ys = FloatArray(n); val us = FloatArray(n); val vs = FloatArray(n)
         val imageW = image.width.pixelsOrElse<Float> { return }

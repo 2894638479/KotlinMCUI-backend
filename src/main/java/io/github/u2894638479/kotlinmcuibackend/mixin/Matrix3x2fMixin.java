@@ -2,6 +2,7 @@ package io.github.u2894638479.kotlinmcuibackend.mixin;
 
 import io.github.u2894638479.kotlinmcuibackend.Matrix3x2fExt;
 import org.joml.Matrix3x2f;
+import org.joml.Matrix3x2fc;
 import org.joml.Vector2f;
 import org.joml.Vector2fc;
 import org.spongepowered.asm.mixin.Mixin;
@@ -9,6 +10,7 @@ import org.spongepowered.asm.mixin.Shadow;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 /**
@@ -36,8 +38,8 @@ public abstract class Matrix3x2fMixin implements Matrix3x2fExt {
         this.kotlinmcui_m22 = r2;
     }
 
-    @Override @Unique public float kotlinmcui$m20() { return kotlinmcui_m02; }
-    @Override @Unique public float kotlinmcui$m21() { return kotlinmcui_m12; }
+    @Override @Unique public float kotlinmcui$m02() { return kotlinmcui_m02; }
+    @Override @Unique public float kotlinmcui$m12() { return kotlinmcui_m12; }
     @Override @Unique public float kotlinmcui$m22() { return kotlinmcui_m22; }
 
     @Override
@@ -101,5 +103,23 @@ public abstract class Matrix3x2fMixin implements Matrix3x2fExt {
         dest.set(x, y);
         kotlinmcui$applyProjection(dest);
         cir.setReturnValue(dest);
+    }
+
+    @Inject(method = "<init>(Lorg/joml/Matrix3x2fc;)V",
+            at = @At("TAIL"))
+    private void kotlinmcui$init(Matrix3x2fc mat, CallbackInfo ci) {
+        Matrix3x2fExt matrixExt = (Matrix3x2fExt) mat;
+        kotlinmcui_m02 = matrixExt.kotlinmcui$m02();
+        kotlinmcui_m12 = matrixExt.kotlinmcui$m12();
+        kotlinmcui_m22 = matrixExt.kotlinmcui$m22();
+    }
+
+    @Inject(method = "set(Lorg/joml/Matrix3x2fc;)Lorg/joml/Matrix3x2f;",
+            at = @At("RETURN"))
+    private void kotlinmcui$set(Matrix3x2fc m, CallbackInfoReturnable<Matrix3x2f> cir) {
+        Matrix3x2fExt matrixExt = (Matrix3x2fExt) m;
+        kotlinmcui_m02 = matrixExt.kotlinmcui$m02();
+        kotlinmcui_m12 = matrixExt.kotlinmcui$m12();
+        kotlinmcui_m22 = matrixExt.kotlinmcui$m22();
     }
 }
