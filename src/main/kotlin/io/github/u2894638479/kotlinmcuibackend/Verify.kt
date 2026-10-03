@@ -17,6 +17,7 @@ import io.github.u2894638479.kotlinmcui.modifier.Modifier
 import io.github.u2894638479.kotlinmcui.modifier.padding
 import io.github.u2894638479.kotlinmcui.modifier.size
 import io.github.u2894638479.kotlinmcui.test.TestEntry
+import io.github.u2894638479.kotlinmcui.test.TestTranslationPage
 import io.github.u2894638479.kotlinmcui.utils.Simple
 import net.minecraft.client.Minecraft
 import net.minecraft.client.Screenshot
@@ -64,6 +65,7 @@ internal object Verify {
                 try {
                     val holder = when (spec) {
                         "transform" -> DefaultBackend.create("DSL Entry") { transformDemo() }
+                        "translate" -> DefaultBackend.create("DSL Entry") { TestTranslationPage() }
                         "debug" -> DefaultBackend.create("DSL Entry") { TestEntry.DebugOverlay.overlay() }
                         else -> DefaultBackend.create("DSL Entry") { TestEntry.TestPage.content() }
                     }
