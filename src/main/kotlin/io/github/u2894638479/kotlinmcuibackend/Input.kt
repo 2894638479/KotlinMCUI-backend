@@ -7,6 +7,7 @@ import io.github.u2894638479.kotlinmcui.input.Key
 import io.github.u2894638479.kotlinmcui.input.KeyModifiers
 import io.github.u2894638479.kotlinmcui.input.MouseButton
 import io.github.u2894638479.kotlinmcui.input.PreeditInfo
+import io.github.u2894638479.kotlinmcui.logger.dslLogger
 import io.github.u2894638479.kotlinmcui.math.Position
 import io.github.u2894638479.kotlinmcui.math.px
 import io.github.u2894638479.kotlinmcui.math.rect.Rect
@@ -181,5 +182,9 @@ internal object Input : DslBackendInput {
                 preeditCallback!!(window,preeditSize,preeditPtr,blockCount,blockSizesPtr,focusedBlock,caret)
             }
         }
+
+        // Logged so a failure to apply the mixin that calls this is visible in the
+        // log rather than showing up as "the game ignores my UI".
+        dslLogger.info("input callbacks registered")
     }
 }
