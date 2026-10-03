@@ -51,9 +51,8 @@ private val glfwToKey = Int2IntOpenHashMap().apply {
 }
 
 /** [Key] code → GLFW key code. Unmapped codes pass through as custom. */
-private val keyToGlfw = Int2IntOpenHashMap(glfwToKey).also { rev ->
-    rev.clear()
-    glfwToKey.forEach { k, v -> rev.put(v.toInt(), k.toInt()) }
+private val keyToGlfw = Int2IntOpenHashMap().also { rev ->
+    glfwToKey.forEach { k, v -> rev.put(v, k) }
 }
 
 /** Translate a GLFW key code to the framework's platform-neutral [Key]. */
@@ -155,7 +154,16 @@ internal object Input : DslBackendInput {
         var charCallback: GLFWCharCallbackI? = null
         charCallback = GLFW.glfwSetCharCallback(window) { window, codepoint ->
             scope.launch {
-                if(!top.charTyped(Char(codepoint))) {
+                if(!Character.isValidCodePoint(codepoint)) {
+                    charCallback!!.invoke(window,codepoint)
+                    return@launch
+                }
+                // A supplementary code point is one event but two UTF-16 units, and
+                // the framework's text events are char based.
+                val chars = String(Character.toChars(codepoint))
+                val handled = top.charTyped(chars[0])
+                if(handled) for(i in 1 until chars.length) top.charTyped(chars[i])
+                if(!handled) {
                     charCallback!!.invoke(window,codepoint)
                 }
             }
@@ -165,7 +173,11 @@ internal object Input : DslBackendInput {
         preeditCallback = GLFW.glfwSetPreeditCallback(window) { window, preeditSize, preeditPtr, blockCount, blockSizesPtr, focusedBlock, caret ->
             val event = PreeditEvent.createFromCallback(preeditSize,preeditPtr,blockCount,blockSizesPtr,focusedBlock,caret)
             val info = PreeditInfo(event?.blocks?.map { CodePoints.Const(it) } ?: emptyList(),focusedBlock, caret)
-            if(event.let { top.globalPreedit(info) } == null) {
+            top.globalPreedit(info)
+            // While a focused component reports a preedit area the framework draws the
+            // composition itself; otherwise the platform's own text input must still
+            // receive the event.
+            if(!top.preeditUsing) {
                 preeditCallback!!(window,preeditSize,preeditPtr,blockCount,blockSizesPtr,focusedBlock,caret)
             }
         }
