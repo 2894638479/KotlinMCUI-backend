@@ -32,7 +32,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * something a machine can answer without a human at the window.
  *
  * `-Dkotlinmcui.verify=1` opens the framework's own test page; any other value
- * names a built-in page (currently only `transform`).
+ * names a built-in page (`transform` for the transform demo, `debug` for the
+ * framework's debug overlay).
  */
 @InternalBackend
 internal object Verify {
@@ -63,6 +64,7 @@ internal object Verify {
                 try {
                     val holder = when (spec) {
                         "transform" -> DefaultBackend.create("DSL Entry") { transformDemo() }
+                        "debug" -> DefaultBackend.create("DSL Entry") { TestEntry.DebugOverlay.overlay() }
                         else -> DefaultBackend.create("DSL Entry") { TestEntry.TestPage.content() }
                     }
                     mc.gui.setScreen(holder.screen)
