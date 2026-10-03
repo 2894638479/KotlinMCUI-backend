@@ -13,6 +13,7 @@ class Entry : ClientModInitializer, ModMenuApi {
     override fun onInitializeClient() {
         dslBackendProvider = { DefaultBackend }
         DslEntryLoader.init(Metadata.environment)
+        Verify.init()
     }
 
     override fun getModConfigScreenFactory() = ConfigScreenFactory {

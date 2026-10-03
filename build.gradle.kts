@@ -59,6 +59,14 @@ repositories {
 
 loom {
     accessWidenerPath = file("src/main/resources/kotlinmcuibackend.accesswidener")
+    runs {
+        // Opens a page by itself, screenshots it and quits. Set KOTLINMCUI_VERIFY
+        // to pick the page (default opens the framework test page).
+        create("verifyClient") {
+            client()
+            vmArg("-Dkotlinmcui.verify=" + (System.getenv("KOTLINMCUI_VERIFY") ?: "1"))
+        }
+    }
 }
 
 configurations.all {
