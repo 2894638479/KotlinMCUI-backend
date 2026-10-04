@@ -49,7 +49,7 @@ internal object Verify {
             Thread.sleep(SETTLE_MS)
             mc.execute {
                 try {
-                    val holder = DefaultBackend.create("DSL Entry", verifyPage(spec))
+                    val holder = DefaultBackend.create("DSL Entry") { verifyPage(spec) }
                     mc.gui.setScreen(holder.screen)
                     dslLogger.info("verify: opened page '$spec'")
                 } catch (e: Throwable) {
