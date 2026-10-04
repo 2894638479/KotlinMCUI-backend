@@ -9,7 +9,6 @@ import io.github.u2894638479.kotlinmcui.image.ImageHolder
 import io.github.u2894638479.kotlinmcui.image.ImageStrategy
 import io.github.u2894638479.kotlinmcui.math.Color
 import io.github.u2894638479.kotlinmcui.math.Measure
-import io.github.u2894638479.kotlinmcui.math.Position
 import io.github.u2894638479.kotlinmcui.math.px
 import io.github.u2894638479.kotlinmcui.math.rect.*
 import io.github.u2894638479.kotlinmcui.math.transform.Transform
@@ -76,20 +75,52 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
     }
 
     context(renderParam: GuiGraphics)
-    override fun renderVertices(vertices: List<Pair<Position, Color>>) {
-        if (vertices.size < 3) return
+    override fun renderQuad(
+        rect: Rect, lt: Color, rt: Color, lb: Color, rb: Color, image: ImageHolder?, uv: Rect?
+    ) {
+        val l = rect.left.pixelsOrElse<Float> { return }
+        val t = rect.top.pixelsOrElse<Float> { return }
+        val r = rect.right.pixelsOrElse<Float> { return }
+        val b = rect.bottom.pixelsOrElse<Float> { return }
         val pose = Matrix3x2f(renderParam.pose())
-        val floatVerts = vertices.map { it.first.x.pixelsOrElse<Float> { 0f } to it.first.y.pixelsOrElse<Float> { 0f } }
-        val colors = vertices.map { it.second }
         val scissor = renderParam.scissorStack.peek()
+        // Every vertex is kept in a field of the deferred element: the draw is only
+        // built at flush time, so it cannot share a scratch buffer.
+        if (image == null || image.isEmpty || uv == null) {
+            renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
+                override fun buildVertices(vertexConsumer: VertexConsumer) {
+                    vertexConsumer.addVertexWith2DPose(pose, l, t).color(lt)
+                    vertexConsumer.addVertexWith2DPose(pose, r, t).color(rt)
+                    vertexConsumer.addVertexWith2DPose(pose, l, b).color(lb)
+                    vertexConsumer.addVertexWith2DPose(pose, r, t).color(rt)
+                    vertexConsumer.addVertexWith2DPose(pose, r, b).color(rb)
+                    vertexConsumer.addVertexWith2DPose(pose, l, b).color(lb)
+                }
+                override fun pipeline() = trianglePipeline
+                override fun textureSetup() = TextureSetup.noTexture()
+                override fun scissorArea() = scissor
+                override fun bounds() = scissor ?: ScreenRectangle(0, 0, Int.MAX_VALUE, Int.MAX_VALUE)
+            })
+            return
+        }
+        val texture = Minecraft.getInstance().textureManager.getTexture(Identifier.tryParse(image.id) ?: return)
+        val imageW = image.width.pixelsOrElse<Float> { return }
+        val imageH = image.height.pixelsOrElse<Float> { return }
+        val ul = uv.left.pixelsOrElse<Float> { return } / imageW
+        val ut = uv.top.pixelsOrElse<Float> { return } / imageH
+        val ur = uv.right.pixelsOrElse<Float> { return } / imageW
+        val ub = uv.bottom.pixelsOrElse<Float> { return } / imageH
         renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
             override fun buildVertices(vertexConsumer: VertexConsumer) {
-                for (i in vertices.indices) {
-                    vertexConsumer.addVertexWith2DPose(pose, floatVerts[i].first, floatVerts[i].second).color(colors[i])
-                }
+                vertexConsumer.addVertexWith2DPose(pose, l, t).setUv(ul, ut).color(lt)
+                vertexConsumer.addVertexWith2DPose(pose, r, t).setUv(ur, ut).color(rt)
+                vertexConsumer.addVertexWith2DPose(pose, l, b).setUv(ul, ub).color(lb)
+                vertexConsumer.addVertexWith2DPose(pose, r, t).setUv(ur, ut).color(rt)
+                vertexConsumer.addVertexWith2DPose(pose, r, b).setUv(ur, ub).color(rb)
+                vertexConsumer.addVertexWith2DPose(pose, l, b).setUv(ul, ub).color(lb)
             }
-            override fun pipeline() = trianglePipeline
-            override fun textureSetup() = TextureSetup.noTexture()
+            override fun pipeline() = texturedTrianglePipeline
+            override fun textureSetup() = TextureSetup.singleTexture(texture.textureView, texture.sampler)
             override fun scissorArea() = scissor
             override fun bounds() = scissor ?: ScreenRectangle(0, 0, Int.MAX_VALUE, Int.MAX_VALUE)
         })
@@ -175,38 +206,6 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         } finally {
             renderParam.pose().popMatrix()
         }
-    }
-
-    context(renderParam: GuiGraphics)
-    override fun renderVertices(vertices: List<Pair<Position, Color>>, image: ImageHolder, uv: List<Position>) {
-        if (image.isEmpty || vertices.size < 3) return
-        val texture = Minecraft.getInstance().textureManager.getTexture(Identifier.tryParse(image.id) ?: return)
-        val pose = Matrix3x2f(renderParam.pose())
-        val n = vertices.size
-        val xs = FloatArray(n); val ys = FloatArray(n); val us = FloatArray(n); val vs = FloatArray(n)
-        val imageW = image.width.pixelsOrElse<Float> { return }
-        val imageH = image.height.pixelsOrElse<Float> { return }
-        for (i in 0 until n) {
-            xs[i] = vertices[i].first.x.pixelsOrElse<Float> { return }
-            ys[i] = vertices[i].first.y.pixelsOrElse<Float> { return }
-            us[i] = uv[i].x.pixelsOrElse<Float> { return } / imageW
-            vs[i] = uv[i].y.pixelsOrElse<Float> { return } / imageH
-        }
-        val colors = vertices.map { it.second }
-        val scissor = renderParam.scissorStack.peek()
-        renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
-            override fun buildVertices(vertexConsumer: VertexConsumer) {
-                for (i in 0 until n) {
-                    vertexConsumer.addVertexWith2DPose(pose, xs[i], ys[i])
-                        .setUv(us[i], vs[i])
-                        .color(colors[i])
-                }
-            }
-            override fun pipeline() = texturedTrianglePipeline
-            override fun textureSetup() = TextureSetup.singleTexture(texture.textureView, texture.sampler)
-            override fun scissorArea() = scissor
-            override fun bounds() = scissor ?: ScreenRectangle(0, 0, Int.MAX_VALUE, Int.MAX_VALUE)
-        })
     }
 
     // Created on first use: constructing a Screen during class initialization would
