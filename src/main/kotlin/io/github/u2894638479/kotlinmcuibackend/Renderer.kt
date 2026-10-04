@@ -41,15 +41,22 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
     override val guiScale get() = Minecraft.getInstance().window.guiScale.toDouble()
     context(renderParam: GuiGraphics)
     override fun flush() = renderParam.nextStratum()
+    // The widget textures and their source rectangles are constant, so they are built
+    // once instead of on every frame of every button, slot and container.
+    private val buttonImages = arrayOf(
+        ImageHolder("minecraft:textures/gui/sprites/widget/slider.png",200.px,20.px),
+        ImageHolder("minecraft:textures/gui/sprites/widget/slider_highlighted.png",200.px,20.px),
+        ImageHolder("minecraft:textures/gui/sprites/widget/button.png",200.px,20.px),
+        ImageHolder("minecraft:textures/gui/sprites/widget/button_highlighted.png",200.px,20.px),
+    )
+    private val buttonUv = Rect(0.px,0.px,200.px,20.px)
+    private val buttonUvInner = buttonUv.expand(-3.px)
+
     context(renderParam:GuiGraphics, ctx: DslScaleContext)
     override fun renderButton(rect: Rect, highlighted: Boolean, active: Boolean, color: Color) {
         if(rect.isEmpty) return
-        val imageId = "minecraft:textures/gui/sprites/widget/" +
-                (if(active) "button" else "slider") +
-                if(highlighted) "_highlighted.png" else ".png"
-        val image = ImageHolder(imageId,200.px,20.px)
-        val uvOuter = Rect(0.px,0.px,200.px,20.px)
-        ImageStrategy.nineSlice(uvOuter,uvOuter.expand(-3.px),ctx.scale).render(rect,image,color)
+        val index = (if(active) 2 else 0) + (if(highlighted) 1 else 0)
+        ImageStrategy.nineSlice(buttonUv,buttonUvInner,ctx.scale).render(rect,buttonImages[index],color)
     }
 
     private fun VertexConsumer.color(color: Color) = setColor(color.rInt,color.gInt,color.bInt,color.aInt)
@@ -126,17 +133,24 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         })
     }
 
+    private val containerImage = ImageHolder("minecraft:textures/gui/container/blast_furnace.png",256.px,256.px)
+    private val containerUv = Rect(0.px,0.px,176.px,166.px)
+    private val containerUvInner = Rect(3.px,3.px,173.px,163.px)
+    private val containerTileUv = Rect(4.px,4.px,52.px,78.px)
+    private val slotImage = ImageHolder("minecraft:textures/gui/container/inventory.png",256.px,256.px)
+    private val slotUv = Rect(7.px,141.px,25.px,159.px)
+    private val slotUvInner = Rect(8.px,142.px,24.px,158.px)
+
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderContainer(rect: Rect) {
-        val image = ImageHolder("minecraft:textures/gui/container/blast_furnace.png",256.px,256.px)
-        ImageStrategy.nineSlice(Rect(0.px,0.px,176.px,166.px),Rect(3.px,3.px,173.px,163.px),ctx.scale).render(rect,image,Color.WHITE)
-        ImageStrategy.repeatUV(Rect(4.px,4.px,52.px,78.px),ctx.scale).render(rect.expand(-4.scaled),image,Color.WHITE)
+        ImageStrategy.nineSlice(containerUv,containerUvInner,ctx.scale).render(rect,containerImage,Color.WHITE)
+        ImageStrategy.repeatUV(containerTileUv,ctx.scale).render(rect.expand(-4.scaled),containerImage,Color.WHITE)
     }
 
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderSlot(rect: Rect) = ImageStrategy.nineSlice(
-        Rect(7.px,141.px,25.px,159.px),Rect(8.px,142.px,24.px,158.px),ctx.scale
-    ).render(rect,ImageHolder("minecraft:textures/gui/container/inventory.png",256.px,256.px),Color.WHITE)
+        slotUv,slotUvInner,ctx.scale
+    ).render(rect,slotImage,Color.WHITE)
 
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderTooltip(rect: Rect) {
