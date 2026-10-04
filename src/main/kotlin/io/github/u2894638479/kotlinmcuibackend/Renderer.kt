@@ -209,9 +209,11 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         })
     }
 
-    val sc = object: Screen(Component.literal("")){
+    // Created on first use: constructing a Screen during class initialization would
+    // run before the client is ready to build screens.
+    val sc by lazy { object: Screen(Component.literal("")){
         init { init(0,0) }
-    }
+    } }
     context(ctx: DslScaleContext,renderParam: GuiGraphics)
     override fun renderDefaultBackground(rect: Rect) {
         sc.width = rect.width.pixelsOrElse { return }
