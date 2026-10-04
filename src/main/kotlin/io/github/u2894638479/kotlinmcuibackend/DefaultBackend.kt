@@ -23,6 +23,13 @@ object DefaultBackend : DslBackend<GuiGraphics, Screen>,
     private inline val mc get() = Minecraft.getInstance()
 
     fun render(guiGraphics: GuiGraphics) {
+        // The framework draws text and textures through the game's own GUI pipelines, and
+        // until the initial resource reload has applied, ShaderManager's cache has no
+        // shader sources: asking for one now compiles a pipeline whose shaders are missing
+        // and caches the invalid result for the rest of the session. Vulkan is strict about
+        // that ("Pipeline is not valid") and crashes on the first real text draw, so the HUD
+        // waits for the game to finish loading. Overlays only make sense once it is up.
+        if (!mc.isGameLoadFinished) return
         context(guiGraphics, Input.mouse) {
             TopComponent.rect.apply {
                 left = 0.px
