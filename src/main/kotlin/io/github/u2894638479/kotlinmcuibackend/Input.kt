@@ -87,7 +87,10 @@ internal object Input : DslBackendInput {
     }
 
     private inline val top get() = TopComponent
-    private val scope = CoroutineScope(DefaultBackend.mainDispatcher)
+    // Taken from Utils rather than DefaultBackend: DefaultBackend's class initializer
+    // reads Input's delegating fields, so going through it here would make the two
+    // classes initialize each other and leave one of them half-built.
+    private val scope = CoroutineScope(Utils.mainDispatcher)
 
     fun register(window: Long) {
         var cursorPosCallback: GLFWCursorPosCallbackI? = null
