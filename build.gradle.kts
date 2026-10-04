@@ -84,9 +84,11 @@ dependencies {
     val jarFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version.jar")
     val sourceFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version-sources.jar")
     if(jarFile.exists() && sourceFile.exists()) {
+        logger.lifecycle("KotlinMCUI: using the local build at ${jarFile.path}")
         implementation(files(jarFile.path))
         compileOnly(files(sourceFile.path))
     } else {
+        logger.lifecycle("KotlinMCUI: local jars missing, falling back to JitPack v$kotlinmcui_version")
         implementation("com.github.2894638479:KotlinMCUI:v$kotlinmcui_version")
     }
 }
