@@ -15,6 +15,7 @@ typealias GuiGraphics = GuiGraphicsExtractor
 @InternalBackend
 object DefaultBackend : DslBackend<GuiGraphics, Screen>,
     DslBackendRenderer<GuiGraphics> by Renderer,
+    DslBackendTriangles<GuiGraphics> by Renderer,
     DslBackendMetadata by Metadata,
     DslBackendUtils by Utils,
     DslBackendInput by Input

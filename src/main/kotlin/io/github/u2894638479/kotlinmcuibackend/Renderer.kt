@@ -3,6 +3,7 @@ package io.github.u2894638479.kotlinmcuibackend
 import com.mojang.blaze3d.pipeline.RenderPipeline
 import com.mojang.blaze3d.vertex.VertexConsumer
 import io.github.u2894638479.kotlinmcui.backend.DslBackendRenderer
+import io.github.u2894638479.kotlinmcui.backend.DslBackendTriangles
 import io.github.u2894638479.kotlinmcui.backend.fillRect
 import io.github.u2894638479.kotlinmcui.backend.renderImage
 import io.github.u2894638479.kotlinmcui.context.DslScaleContext
@@ -39,7 +40,7 @@ import net.minecraft.util.RandomSource
 import org.joml.Matrix3x2f
 import kotlin.math.roundToInt
 
-internal object Renderer: DslBackendRenderer<GuiGraphics> {
+internal object Renderer: DslBackendRenderer<GuiGraphics>, DslBackendTriangles<GuiGraphics> {
     override val guiScale get() = Minecraft.getInstance().window.guiScale.toDouble()
     context(renderParam: GuiGraphics)
     override fun flush() = renderParam.nextStratum()
@@ -81,6 +82,44 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
                 .withLocation("pipeline/kotlinmcui_textured_triangles")
                 .build()
         )
+    }
+
+    context(renderParam: GuiGraphics)
+    override fun renderTriangles(vertices: FloatArray, colors: IntArray, image: ImageHolder?) {
+        val img = image?.takeIf { !it.isEmpty }
+        val stride = if (img == null) 2 else 4
+        // A malformed list is a caller bug; drawing nothing beats drawing garbage.
+        if (colors.size * stride != vertices.size || colors.size % 3 != 0) return
+        val texture = img?.let {
+            Minecraft.getInstance().textureManager.getTexture(Identifier.tryParse(it.id) ?: return)
+        }
+        val imageW = if (img == null) 0f else img.width.pixelsOrElse<Float> { return }
+        val imageH = if (img == null) 0f else img.height.pixelsOrElse<Float> { return }
+        val textured = img != null
+        val pose = Matrix3x2f(renderParam.pose())
+        val scissor = renderParam.scissorStack.peek()
+        // Deferred: the element is built at flush time, so the caller's arrays must be
+        // copied here even though the interface lets the caller reuse them.
+        val copy = vertices.copyOf()
+        val packed = colors.copyOf()
+        renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
+            override fun buildVertices(vertexConsumer: VertexConsumer) {
+                var i = 0
+                var c = 0
+                while (i < copy.size) {
+                    val vertex = vertexConsumer.addVertexWith2DPose(pose, copy[i], copy[i + 1])
+                    if (textured) vertex.setUv(copy[i + 2] / imageW, copy[i + 3] / imageH)
+                    vertex.color(Color(packed[c]))
+                    i += stride
+                    c++
+                }
+            }
+            override fun pipeline() = if (textured) texturedTrianglePipeline else trianglePipeline
+            override fun textureSetup() = if (texture == null) TextureSetup.noTexture()
+                else TextureSetup.singleTexture(texture.textureView, texture.sampler)
+            override fun scissorArea() = scissor
+            override fun bounds() = scissor ?: ScreenRectangle(0, 0, Int.MAX_VALUE, Int.MAX_VALUE)
+        })
     }
 
     context(renderParam: GuiGraphics)
