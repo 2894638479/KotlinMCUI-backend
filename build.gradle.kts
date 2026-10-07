@@ -216,3 +216,17 @@ publishMods {
         tagName = tag
     }
 }
+// Mixin's annotation processor produces the refmap that maps the names used in the mixins to the
+// runtime names - Forge 1.20.1 runs on SRG names, so without it every `@Shadow` fails in production
+// ("No refMap loaded"). The processor is wired here explicitly and the file is packaged, because the
+// mixin plugin's own wiring did not produce it in this Kotlin + Java project.
+tasks.named<JavaCompile>("compileJava") {
+    options.compilerArgs.addAll(listOf(
+        "-AoutRefMapFile=${layout.buildDirectory.get().asFile}/kotlinmcuibackend.refmap.json",
+        "-AdefaultObfuscationEnv=searge",
+    ))
+}
+
+tasks.named<Jar>("jar") {
+    from(layout.buildDirectory.file("kotlinmcuibackend.refmap.json"))
+}
