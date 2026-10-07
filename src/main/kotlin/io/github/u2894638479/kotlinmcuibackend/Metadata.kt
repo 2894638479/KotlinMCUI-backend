@@ -5,7 +5,7 @@ import io.github.u2894638479.kotlinmcui.backend.Environment
 import net.minecraftforge.fml.loading.FMLLoader
 import net.minecraftforge.fml.loading.FMLPaths
 
-object Metadata: DslBackendMetadata {
+internal object Metadata: DslBackendMetadata {
     override val configDir get() = FMLPaths.CONFIGDIR.get()
     override val gameDir get() = FMLPaths.GAMEDIR.get()
     override val gameVersion get() = FMLLoader.versionInfo().mcVersion
