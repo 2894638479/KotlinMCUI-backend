@@ -1,42 +1,43 @@
-import org.gradle.kotlin.dsl.provideDelegate
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     id("net.minecraftforge.gradle")
     id("idea")
     id("org.spongepowered.mixin") version "0.7.+"
     kotlin("jvm")
-    id("me.modmuss50.mod-publish-plugin") version "0.8.1"
+    id("me.modmuss50.mod-publish-plugin") version "2.2.1"
 }
 
-val maven_group: String by project
-val archives_base_name: String by project
-val license: String by project
-val mod_version: String by project
-val mod_id: String by project
-val mod_name: String by project
-val mod_description: String by project
-val mod_authors: String by project
-val mod_github: String by project
-val mod_issues: String by project
-val mod_mcmod: String by project
-val mod_modrinth: String by project
-val mod_curseforge: String by project
-val icon: String by project
+/** Reads a value from `gradle.properties`, failing the build when it is missing. */
+fun gradleProperty(name: String) = providers.gradleProperty(name).get()
 
-val kotlin_version: String by project
-val java_version: String by project
-val toolkit_version: String by project
-val kotlinmcui_version: String by project
-val kotlinmcui_version_range: String by project
-val minecraft_version: String by project
-val minecraft_version_range: String by project
-val loader: String by project
-val loader_suffix: String by project
-val loader_version: String by project
-val loader_version_range: String by project
-val kff_version: String by project
+val maven_group = gradleProperty("maven_group")
+val archives_base_name = gradleProperty("archives_base_name")
+val license = gradleProperty("license")
+val mod_version = gradleProperty("mod_version")
+val mod_id = gradleProperty("mod_id")
+val mod_name = gradleProperty("mod_name")
+val mod_description = gradleProperty("mod_description")
+val mod_authors = gradleProperty("mod_authors")
+val mod_github = gradleProperty("mod_github")
+val mod_issues = gradleProperty("mod_issues")
+val mod_mcmod = gradleProperty("mod_mcmod")
+val mod_modrinth = gradleProperty("mod_modrinth")
+val mod_curseforge = gradleProperty("mod_curseforge")
+val icon = gradleProperty("icon")
+
+val kotlin_version = gradleProperty("kotlin_version")
+val java_version = gradleProperty("java_version")
+val toolkit_version = gradleProperty("toolkit_version")
+val kotlinmcui_version = gradleProperty("kotlinmcui_version")
+val kotlinmcui_version_range = gradleProperty("kotlinmcui_version_range")
+val minecraft_version = gradleProperty("minecraft_version")
+val minecraft_version_range = gradleProperty("minecraft_version_range")
+val loader = gradleProperty("loader")
+val loader_suffix = gradleProperty("loader_suffix")
+val loader_version = gradleProperty("loader_version")
+val loader_version_range = gradleProperty("loader_version_range")
+val kff_version = gradleProperty("kff_version")
 
 base.archivesName = archives_base_name
 
@@ -98,9 +99,11 @@ dependencies {
     val jarFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version.jar")
     val sourceFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version-sources.jar")
     if(jarFile.exists() && sourceFile.exists()) {
+        logger.lifecycle("KotlinMCUI: using the local build at ${jarFile.path}")
         implementation(files(jarFile.path))
         compileOnly(files(sourceFile.path))
     } else {
+        logger.lifecycle("KotlinMCUI: local jars missing, falling back to JitPack v$kotlinmcui_version")
         implementation("com.github.2894638479:KotlinMCUI:v$kotlinmcui_version")
     }
 }
@@ -116,13 +119,13 @@ java {
     withSourcesJar()
     sourceCompatibility = JavaVersion.valueOf("VERSION_$java_version")
     targetCompatibility = JavaVersion.valueOf("VERSION_$java_version")
-    toolchain.languageVersion.set(JavaLanguageVersion.of(17))
+    toolchain.languageVersion.set(JavaLanguageVersion.of(toolkit_version.toInt()))
 }
 tasks.withType<JavaCompile>().configureEach {
     options.release.set(java_version.toInt())
 }
 
-val sourcesJar: Jar by tasks
+val sourcesJar = tasks.named<Jar>("sourcesJar").get()
 sourcesJar.exclude("META-INF/mods.toml")
 sourcesJar.exclude("pack.mcmeta")
 sourcesJar.from("LICENSE")
@@ -175,7 +178,7 @@ tasks.configureEach {
 
 publishMods {
     file = tasks.jar.get().archiveFile
-    additionalFiles = files(sourcesJar.archiveFile)
+    additionalFiles.from(sourcesJar.archiveFile)
     changelog = "no changelog."
     type = when {
         mod_version.contains("SNAPSHOT",true) -> ALPHA
@@ -189,7 +192,7 @@ publishMods {
     modrinth {
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
-        requires("kotlin-lang-forge","kotlinmcui")
+        requires("kotlin-for-forge","kotlinmcui")
         minecraftVersionRange {
             start = minecraft_version
             end = minecraft_version
@@ -198,9 +201,9 @@ publishMods {
     curseforge {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
-        requires("kotlinlangforge","kotlinmcui")
-        clientRequired = true
-        serverRequired = false
+        requires("kotlinmcui")
+        client = true
+        server = false
         minecraftVersionRange {
             start = minecraft_version
             end = minecraft_version
