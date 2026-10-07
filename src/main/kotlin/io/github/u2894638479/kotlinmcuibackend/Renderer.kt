@@ -7,7 +7,6 @@ import com.mojang.blaze3d.vertex.Tesselator
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.blaze3d.vertex.VertexFormat
 import io.github.u2894638479.kotlinmcui.backend.DslBackendRenderer
-import io.github.u2894638479.kotlinmcui.backend.DslBackendTriangles
 import io.github.u2894638479.kotlinmcui.backend.fillRect
 import io.github.u2894638479.kotlinmcui.backend.renderImage
 import io.github.u2894638479.kotlinmcui.context.DslScaleContext
@@ -37,7 +36,7 @@ import net.minecraft.resources.ResourceLocation
 import org.joml.Matrix4f
 import kotlin.math.roundToInt
 
-internal object Renderer: DslBackendRenderer<GuiGraphics>, DslBackendTriangles<GuiGraphics> {
+internal object Renderer: DslBackendRenderer<GuiGraphics> {
     /** `TooltipRenderUtil`'s own background colour, which it no longer applies by itself. */
     private const val TOOLTIP_BACKGROUND = -267386864
 

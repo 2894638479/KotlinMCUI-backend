@@ -13,14 +13,9 @@ import net.minecraft.network.chat.Component
 
 /**
  * The concrete backend for this platform.
- *
- * Listing [DslBackendTriangles] among the delegated interfaces is what turns the optional
- * capability on: a component asks for it with `backend.triangles()` and draws nothing when the
- * backend does not have it.
  */
 internal object DefaultBackend : DslBackend<GuiGraphics, Screen>,
     DslBackendRenderer<GuiGraphics> by Renderer,
-    DslBackendTriangles<GuiGraphics> by Renderer,
     DslBackendMetadata by Metadata,
     DslBackendUtils by Utils,
     DslBackendInput by Input
