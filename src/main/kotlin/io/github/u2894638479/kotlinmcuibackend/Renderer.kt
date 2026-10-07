@@ -1,8 +1,15 @@
 package io.github.u2894638479.kotlinmcuibackend
 
 import com.mojang.blaze3d.systems.RenderSystem
+import com.mojang.blaze3d.vertex.BufferUploader
+import com.mojang.blaze3d.vertex.DefaultVertexFormat
+import com.mojang.blaze3d.vertex.Tesselator
 import com.mojang.blaze3d.vertex.VertexConsumer
+import com.mojang.blaze3d.vertex.VertexFormat
 import io.github.u2894638479.kotlinmcui.backend.DslBackendRenderer
+import io.github.u2894638479.kotlinmcui.backend.DslBackendTriangles
+import io.github.u2894638479.kotlinmcui.backend.fillRect
+import io.github.u2894638479.kotlinmcui.backend.renderImage
 import io.github.u2894638479.kotlinmcui.context.DslScaleContext
 import io.github.u2894638479.kotlinmcui.image.ImageHolder
 import io.github.u2894638479.kotlinmcui.image.ImageStrategy
@@ -20,6 +27,7 @@ import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.font.glyphs.BakedGlyph
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.tooltip.TooltipRenderUtil
+import net.minecraft.client.renderer.GameRenderer
 import net.minecraft.client.renderer.LightTexture
 import net.minecraft.client.renderer.RenderType
 import net.minecraft.core.component.DataComponents
@@ -29,7 +37,10 @@ import net.minecraft.resources.ResourceLocation
 import org.joml.Matrix4f
 import kotlin.math.roundToInt
 
-internal object Renderer: DslBackendRenderer<GuiGraphics> {
+internal object Renderer: DslBackendRenderer<GuiGraphics>, DslBackendTriangles<GuiGraphics> {
+    /** `TooltipRenderUtil`'s own background colour, which it no longer applies by itself. */
+    private const val TOOLTIP_BACKGROUND = -267386864
+
     override val guiScale get() = Minecraft.getInstance().window.guiScale
     context(renderParam: GuiGraphics)
     override fun flush() = renderParam.flush()
@@ -46,18 +57,55 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
 
     private fun VertexConsumer.color(color: Color) = setColor(color.rInt,color.gInt,color.bInt,color.aInt)
 
-    context(renderParam:GuiGraphics)
-    override fun fillRect(rect: Rect, color: Color) = fillRectGradient(rect,color,color,color,color)
+    /** One packed RGBA colour, in the order `VertexConsumer.setColor(Int)` reads it. */
+    private fun VertexConsumer.colorRgba(rgba: Int) = setColor(rgba)
+
+    /**
+     * The framework's single drawing primitive. [RenderType.gui] is a `POSITION_COLOR` format with no
+     * texture, so a textured quad cannot travel through it: that case is an immediate `innerBlit`
+     * (the one the game's own `blit` is written on), and everything else is four vertices of the
+     * batch, which keeps a frame of hundreds of rectangles to a handful of draw calls.
+     */
+    context(renderParam: GuiGraphics)
+    override fun renderQuad(rect: Rect, lt: Color, rt: Color, lb: Color, rb: Color, image: ImageHolder?, uv: Rect?) {
+        val quad = rect.toFloat().ifEmpty { return }
+        if(image != null) {
+            if(image.isEmpty || uv == null) return
+            val texture = ResourceLocation.tryParse(image.id) ?: return
+            // `innerBlit` draws at once, so anything already batched has to reach the screen first.
+            flush()
+            renderParam.innerBlit(
+                texture,
+                quad.left.roundToInt(),quad.right.roundToInt(),
+                quad.top.roundToInt(),quad.bottom.roundToInt(),0,
+                (uv.left / image.width).toFloat(),(uv.right / image.width).toFloat(),
+                (uv.top / image.height).toFloat(),(uv.bottom / image.height).toFloat(),
+                lt.rFloat,lt.gFloat,lt.bFloat,lt.aFloat
+            )
+            return
+        }
+        val vertex = renderParam.bufferSource.getBuffer(RenderType.gui())
+        val matrix = renderParam.pose().last().pose()
+        vertex.addVertex(matrix,quad.left,quad.top,0f).color(lt)
+        vertex.addVertex(matrix,quad.left,quad.bottom,0f).color(lb)
+        vertex.addVertex(matrix,quad.right,quad.bottom,0f).color(rb)
+        vertex.addVertex(matrix,quad.right,quad.top,0f).color(rt)
+    }
 
     context(renderParam: GuiGraphics)
-    override fun fillRectGradient(rect: Rect, lt: Color, rt: Color, lb: Color, rb: Color) {
-        val vc = renderParam.bufferSource.getBuffer(RenderType.gui())
-        val matrix = renderParam.pose().last().pose()
-        val rect = rect.toFloat().ifEmpty { return }
-        vc.addVertex(matrix,rect.left,rect.top,0f).color(lt)
-        vc.addVertex(matrix,rect.left,rect.bottom,0f).color(lb)
-        vc.addVertex(matrix,rect.right,rect.bottom,0f).color(rb)
-        vc.addVertex(matrix,rect.right,rect.top,0f).color(rt)
+    override fun renderTriangles(vertices: FloatArray, colors: IntArray, image: ImageHolder?) {
+        // A triangle list carries no texture coordinates, so the textured form of the capability is
+        // not available here; a caller that needs one is asking for the quad primitive instead.
+        if(image != null) return
+        val count = colors.size
+        if(count < 3) return
+        flush()
+        val buffer = Tesselator.getInstance().begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION_COLOR)
+        for(i in 0 until count) {
+            buffer.addVertex(vertices[i * 2],vertices[i * 2 + 1],0f).colorRgba(colors[i])
+        }
+        RenderSystem.setShader(GameRenderer::getPositionColorShader)
+        BufferUploader.drawWithShader(buffer.buildOrThrow())
     }
 
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
@@ -75,7 +123,9 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         stack {
             renderParam.pose().scale(ctx.scale.toFloat(),ctx.scale.toFloat(),1f)
             val rect = rect.div(ctx.scale).toInt().ifEmpty { return }
-            TooltipRenderUtil.renderTooltipBackground(renderParam,rect.left,rect.top,rect.width,rect.height,0)
+            // The game's own tooltip background colour: `renderTooltipBackground` takes it because
+            // this version lets a caller gradient the background and the border.
+            TooltipRenderUtil.renderTooltipBackground(renderParam,rect.left,rect.top,rect.width,rect.height,TOOLTIP_BACKGROUND)
         }
     }
 
@@ -160,19 +210,6 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         } finally {
             this.color = Color.WHITE
         }
-    }
-
-    context(renderParam: GuiGraphics)
-    override fun renderImage(image: ImageHolder, rect: Rect, uv: Rect, color: Color) {
-        if(image.isEmpty) return
-        val rect = rect.toInt().ifEmpty { return }
-        renderParam.innerBlit(
-            ResourceLocation.tryParse(image.id) ?: return,
-            rect.left,rect.right,rect.top,rect.bottom,0,
-            (uv.left / image.width).toFloat(),(uv.right / image.width).toFloat(),
-            (uv.top / image.height).toFloat(),(uv.bottom / image.height).toFloat(),
-            color.rFloat,color.gFloat,color.bFloat,color.aFloat
-        )
     }
 
     val sc = object: Screen(Component.literal("")){
