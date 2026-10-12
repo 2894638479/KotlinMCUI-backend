@@ -3,7 +3,6 @@ import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 plugins {
     id("net.minecraftforge.gradle")
     id("idea")
-    id("org.spongepowered.mixin") version "0.7.+"
     kotlin("jvm")
     id("me.modmuss50.mod-publish-plugin") version "2.2.1"
 }
@@ -34,7 +33,6 @@ val kotlinmcui_version_range = gradleProperty("kotlinmcui_version_range")
 val minecraft_version = gradleProperty("minecraft_version")
 val minecraft_version_range = gradleProperty("minecraft_version_range")
 val loader = gradleProperty("loader")
-val loader_suffix = gradleProperty("loader_suffix")
 val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
 val kff_version = gradleProperty("kff_version")
@@ -42,15 +40,10 @@ val kff_version = gradleProperty("kff_version")
 base.archivesName = archives_base_name
 
 group = maven_group
-version = listOf(mod_version,loader,loader_suffix,minecraft_version)
-    .filter { it.isNotBlank() }
-    .joinToString(separator = "+")
-    .replace("neoforge","neo")
+// A headless jar carries no game version in its name on purpose: it runs on every one of them.
+version = listOf(mod_version, "headless", loader).joinToString(separator = "+")
 
-val branch = listOf(loader,loader_suffix)
-    .filter { it.isNotBlank() }
-    .joinToString(separator = "+")
-    .plus("-$minecraft_version")
+val branch = "headless-$loader"
 
 repositories {
     mavenCentral()
@@ -69,15 +62,15 @@ configurations.all {
 minecraft {
     mappings("official",minecraft_version)
     copyIdeResources = true
-    accessTransformer(file("src/main/resources/META-INF/accesstransformer.cfg"))
 
+    // No access transformer and no mixins: this backend never touches a Minecraft class, so the
+    // only run left is the dedicated server, which is the side this backend exists for.
     runs {
-        create("client") {
-            isClient = true
+        create("server") {
+            isClient = false
         }
         configureEach {
             workingDirectory = "run"
-            args += "-mixin.config=kotlinmcuibackend.mixin.json"
             mods {
                 create(mod_id) {
                     source(sourceSets.main.get())
@@ -87,15 +80,9 @@ minecraft {
     }
 }
 
-mixin {
-    add(sourceSets.main.get(), "${mod_id}.refmap.json")
-    config("${mod_id}.mixin.json")
-}
-
 dependencies {
     minecraft("net.minecraftforge:forge:${minecraft_version}-${loader_version}")
     implementation("thedarkcolour:kotlinforforge:${kff_version}")
-    annotationProcessor("org.spongepowered:mixin:0.8.5:processor")
     val jarFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version.jar")
     val sourceFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version-sources.jar")
     if(jarFile.exists() && sourceFile.exists()) {
@@ -202,8 +189,9 @@ publishMods {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
         requires("kotlinmcui")
+        // Required on both sides: the core library declares this mod as a hard dependency.
         client = true
-        server = false
+        server = true
         minecraftVersionRange {
             start = minecraft_version
             end = minecraft_version
@@ -215,18 +203,4 @@ publishMods {
         commitish = branch
         tagName = tag
     }
-}
-// Mixin's annotation processor produces the refmap that maps the names used in the mixins to the
-// runtime names - Forge 1.20.1 runs on SRG names, so without it every `@Shadow` fails in production
-// ("No refMap loaded"). The processor is wired here explicitly and the file is packaged, because the
-// mixin plugin's own wiring did not produce it in this Kotlin + Java project.
-tasks.named<JavaCompile>("compileJava") {
-    options.compilerArgs.addAll(listOf(
-        "-AoutRefMapFile=${layout.buildDirectory.get().asFile}/kotlinmcuibackend.refmap.json",
-        "-AdefaultObfuscationEnv=searge",
-    ))
-}
-
-tasks.named<Jar>("jar") {
-    from(layout.buildDirectory.file("kotlinmcuibackend.refmap.json"))
 }

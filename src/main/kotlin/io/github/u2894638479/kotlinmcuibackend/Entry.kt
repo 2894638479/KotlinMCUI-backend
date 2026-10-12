@@ -1,35 +1,34 @@
 package io.github.u2894638479.kotlinmcuibackend
 
 import io.github.u2894638479.kotlinmcui.backend.DslRuntime
-import io.github.u2894638479.kotlinmcui.entry.DslEntryPage
 import io.github.u2894638479.kotlinmcui.logger.dslLogger
-import net.minecraft.client.Minecraft
-import net.minecraft.client.gui.screens.Screen
-import net.minecraftforge.api.distmarker.Dist
-import net.minecraftforge.client.ConfigScreenHandler
 import net.minecraftforge.fml.ModList
 import net.minecraftforge.fml.common.Mod
-import net.minecraftforge.fml.loading.FMLEnvironment
 
+/**
+ * The headless backend's only entrypoint.
+ *
+ * Forge constructs it on a client and on a dedicated server alike, so metadata becomes readable
+ * here and the runtime is installed immediately. The headless backend is then published unless
+ * the window backend is installed, in which case that mod publishes instead (asking for its id
+ * needs nothing but the loader, which is the whole point of this backend being version
+ * independent). Mod construction is the earliest point at which both facts hold, and no
+ * Minecraft class is touched on the way.
+ */
 @Mod("kotlinmcuibackend")
 internal class Entry {
     init {
-        // Metadata is readable this early; the backend itself is published once the platform
-        // can build screens (see MinecraftMixin), so nothing here may touch the client.
         DslRuntime.install { Metadata }
-        if(FMLEnvironment.dist == Dist.CLIENT) {
-            // The mod list screen asks the container for its config screen, so the hook has to be
-            // registered while the mod is constructed. The container is addressed through ModList
-            // rather than ModLoadingContext: the latter's get() is deprecated, and Kotlin for
-            // Forge's container only accepts a no-argument mod constructor, so the replacement the
-            // deprecation points at (the context injected into the constructor) is not available.
-            val container = ModList.get().getModContainerById("kotlinmcuibackend").orElseThrow()
-            container.registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
-                ConfigScreenHandler.ConfigScreenFactory { _: Minecraft, _: Screen ->
-                    DefaultBackend.create("DSL Entry") { DslEntryPage() }.screen
-                }
-            }
-            dslLogger.info("config screen registered")
+        if (ModList.get().isLoaded(WINDOW_MOD_ID)) {
+            dslLogger.info("$WINDOW_MOD_ID is installed, so this backend stays headless and silent")
+        } else {
+            DslRuntime.platformReady { HeadlessBackend }
+            dslLogger.info("headless backend published on ${Metadata.environment}")
         }
+    }
+
+    internal companion object {
+        /** The mod that renders into its own window and takes over from this one when present. */
+        internal const val WINDOW_MOD_ID = "kotlinmcuiwindow"
     }
 }
