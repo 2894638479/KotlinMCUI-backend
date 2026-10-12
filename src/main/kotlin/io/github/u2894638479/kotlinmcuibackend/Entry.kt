@@ -1,34 +1,34 @@
 package io.github.u2894638479.kotlinmcuibackend
 
 import io.github.u2894638479.kotlinmcui.backend.DslRuntime
-import io.github.u2894638479.kotlinmcui.entry.DslEntryPage
 import io.github.u2894638479.kotlinmcui.logger.dslLogger
-import net.neoforged.api.distmarker.Dist
 import net.neoforged.fml.ModList
 import net.neoforged.fml.common.Mod
-import net.neoforged.fml.loading.FMLLoader
-import net.neoforged.neoforge.client.gui.IConfigScreenFactory
 
 /**
- * The NeoForge entry point.
+ * The headless backend's only entrypoint.
  *
- * Mod construction is where metadata is readable and the client is not: the backend itself is
- * published later, from the mixin, once the platform can build screens (see MinecraftMixin).
+ * NeoForge constructs it on a client and on a dedicated server alike, so metadata becomes
+ * readable here and the runtime is installed immediately. The headless backend is then published
+ * unless the window backend is installed, in which case that mod publishes instead (asking for
+ * its id needs nothing but the loader, which is the whole point of this backend being version
+ * independent). Mod construction is the earliest point at which both facts hold, and no
+ * Minecraft class is touched on the way.
  */
 @Mod("kotlinmcuibackend")
 internal class Entry {
     init {
-        // The mod is also constructed on a dedicated server, where nothing in the DSL is reachable.
-        if(FMLLoader.getDist() == Dist.CLIENT) {
-            DslRuntime.install { Metadata }
-            dslLogger.info("kotlinmcuibackend: installed from the mod constructor")
-            ModList.get().getModContainerById("kotlinmcuibackend").ifPresent { container ->
-                // The factory only builds its screen when the mod-list button is pressed, long after
-                // the backend has been published.
-                container.registerExtensionPoint(IConfigScreenFactory::class.java) {
-                    IConfigScreenFactory { _, _ -> DefaultBackend.create("DSL Entry") { DslEntryPage() }.screen }
-                }
-            }
+        DslRuntime.install { Metadata }
+        if (ModList.get().isLoaded(WINDOW_MOD_ID)) {
+            dslLogger.info("$WINDOW_MOD_ID is installed, so this backend stays headless and silent")
+        } else {
+            DslRuntime.platformReady { HeadlessBackend }
+            dslLogger.info("headless backend published on ${Metadata.environment}")
         }
+    }
+
+    internal companion object {
+        /** The mod that renders into its own window and takes over from this one when present. */
+        internal const val WINDOW_MOD_ID = "kotlinmcuiwindow"
     }
 }

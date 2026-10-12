@@ -1,5 +1,9 @@
+# Kotlin for Forge's own language loader id. `lowcodefml` is not the same thing: the library mod
+# next door appears to load with it because it has no entry class to construct, but a mod that has
+# an `@Mod` class needs the loader that actually instantiates it, or the entry point silently never
+# runs. 21.1 rejects a file with no `modLoader` at all (`InvalidModFileException: Missing ModLoader`).
 modLoader = "kotlinforforge"
-loaderVersion = "[0,)"
+loaderVersion = "${loader_version_range}"
 issueTrackerURL = "${mod_issues}"
 license = "${license}"
 
@@ -13,26 +17,25 @@ ${mod_description}
 '''
 logoFile = "${icon}"
 
-[[mixins]]
-config = "kotlinmcuibackend.mixin.json"
-
 [[dependencies.${mod_id}]]
 modId = "neoforge"
-mandatory = true
+type = "required"
 versionRange = "${loader_version_range}"
 ordering = "NONE"
 side = "BOTH"
 
+# Only a lower bound: this jar carries no game version, so it must stay loadable on every
+# Minecraft version this NeoForge line covers.
 [[dependencies.${mod_id}]]
 modId = "minecraft"
-mandatory = true
-versionRange = "${minecraft_version_range}"
+type = "required"
+versionRange = "[${minecraft_version},)"
 ordering = "NONE"
 side = "BOTH"
 
 [[dependencies.${mod_id}]]
 modId = "kotlinmcui"
-mandatory = true
-versionRange = "${kotlinmcui_version_range}"
+type = "required"
+versionRange = "[0,)"
 ordering = "NONE"
 side = "BOTH"

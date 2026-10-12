@@ -34,7 +34,6 @@ val kotlinmcui_version_range = gradleProperty("kotlinmcui_version_range")
 val minecraft_version = gradleProperty("minecraft_version")
 val minecraft_version_range = gradleProperty("minecraft_version_range")
 val loader = gradleProperty("loader")
-val loader_suffix = gradleProperty("loader_suffix")
 val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
 val kff_version = gradleProperty("kff_version")
@@ -42,15 +41,10 @@ val kff_version = gradleProperty("kff_version")
 base.archivesName = archives_base_name
 
 group = maven_group
-version = listOf(mod_version,loader,loader_suffix,minecraft_version)
-    .filter { it.isNotBlank() }
-    .joinToString(separator = "+")
-    .replace("neoforge","neo")
+// A headless jar carries no game version in its name on purpose: it runs on every one of them.
+version = listOf(mod_version, "headless", loader).joinToString(separator = "+")
 
-val branch = listOf(loader,loader_suffix)
-    .filter { it.isNotBlank() }
-    .joinToString(separator = "+")
-    .plus("-$minecraft_version")
+val branch = "headless-$loader"
 
 repositories {
     mavenCentral()
@@ -61,9 +55,11 @@ repositories {
 
 neoForge {
     version = loader_version
+    // No mixins: this backend never touches a Minecraft class, so the only run left is the
+    // dedicated server, which is the side this backend exists for.
     runs {
-        create("client") {
-            client()
+        create("server") {
+            server()
         }
         configureEach {
             gameDirectory = File("run")
@@ -188,8 +184,9 @@ publishMods {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
         requires("kotlinmcui")
+        // Required on both sides: the core library declares this mod as a hard dependency.
         client = true
-        server = false
+        server = true
         minecraftVersionRange {
             start = minecraft_version
             end = minecraft_version
