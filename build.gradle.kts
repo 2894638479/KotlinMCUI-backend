@@ -36,7 +36,9 @@ val minecraft_version_range = gradleProperty("minecraft_version_range")
 val loader = gradleProperty("loader")
 val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
-val kff_version = gradleProperty("kff_version")
+val coroutines_version = gradleProperty("coroutines_version")
+val serialization_version = gradleProperty("serialization_version")
+val slf4j_version = gradleProperty("slf4j_version")
 
 base.archivesName = archives_base_name
 
@@ -79,8 +81,23 @@ configurations.all {
     }
 }
 
+/** Kotlin and the framework's other runtime dependencies travel inside the jar. See tasks.jar. */
+val bundledKotlin by configurations.creating
+
 dependencies {
-    implementation("thedarkcolour:kotlinforforge-neoforge:${kff_version}")
+    // Compiled against normally, and unpacked into the jar by tasks.jar.
+    listOf(
+        "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-core:$coroutines_version",
+        "org.jetbrains.kotlinx:kotlinx-serialization-core:$serialization_version",
+        "org.jetbrains.kotlinx:kotlinx-serialization-json:$serialization_version",
+        "org.slf4j:slf4j-api:$slf4j_version",
+        // A binding as well: without one slf4j becomes a no-op logger and the framework goes silent.
+        "org.slf4j:slf4j-jdk14:$slf4j_version",
+    ).forEach {
+        implementation(it)
+        bundledKotlin(it)
+    }
     val jarFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version.jar")
     val sourceFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version-sources.jar")
     if(jarFile.exists() && sourceFile.exists()) {
@@ -115,6 +132,10 @@ sourcesJar.from("LICENSE")
 
 tasks.jar {
     from("LICENSE")
+    from(bundledKotlin.map { zipTree(it) }) {
+        exclude("META-INF/MANIFEST.MF", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
 tasks.processResources {
@@ -140,7 +161,6 @@ tasks.processResources {
         "loader" to loader,
         "loader_version" to loader_version,
         "loader_version_range" to loader_version_range,
-        "kff_version" to kff_version,
     )
     inputs.properties(map)
     filesMatching("META-INF/neoforge.mods.toml") { expand(map) }

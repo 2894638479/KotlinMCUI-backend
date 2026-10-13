@@ -2,7 +2,7 @@
 # next door appears to load with it because it has no entry class to construct, but a mod that has
 # an `@Mod` class needs the loader that actually instantiates it, or the entry point silently never
 # runs. 21.1 rejects a file with no `modLoader` at all (`InvalidModFileException: Missing ModLoader`).
-modLoader = "kotlinforforge"
+modLoader = "javafml"
 loaderVersion = "${loader_version_range}"
 issueTrackerURL = "${mod_issues}"
 license = "${license}"
@@ -24,12 +24,12 @@ versionRange = "${loader_version_range}"
 ordering = "NONE"
 side = "BOTH"
 
-# Only a lower bound: this jar carries no game version, so it must stay loadable on every
-# Minecraft version this NeoForge line covers.
+# No bounds at all: this jar carries no game version, so it must stay loadable on every Minecraft
+# version this NeoForge line covers.
 [[dependencies.${mod_id}]]
 modId = "minecraft"
 type = "required"
-versionRange = "[${minecraft_version},)"
+versionRange = "[0,)"
 ordering = "NONE"
 side = "BOTH"
 
