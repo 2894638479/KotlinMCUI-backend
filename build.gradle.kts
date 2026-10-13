@@ -1,3 +1,4 @@
+import org.gradle.api.attributes.java.TargetJvmVersion
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -26,6 +27,9 @@ val mod_curseforge = gradleProperty("mod_curseforge")
 val icon = gradleProperty("icon")
 
 val kotlin_version = gradleProperty("kotlin_version")
+val coroutines_version = gradleProperty("coroutines_version")
+val serialization_version = gradleProperty("serialization_version")
+val slf4j_version = gradleProperty("slf4j_version")
 val java_version = gradleProperty("java_version")
 val toolkit_version = gradleProperty("toolkit_version")
 val kotlinmcui_version = gradleProperty("kotlinmcui_version")
@@ -35,7 +39,9 @@ val minecraft_version_range = gradleProperty("minecraft_version_range")
 val loader = gradleProperty("loader")
 val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
-val kff_version = gradleProperty("kff_version")
+
+/** `1_8` -> 8, `17` -> 17: the same spelling is used for javac's `--release` and for `JVM_$name`. */
+val java_release = java_version.removePrefix("1_").toInt()
 
 base.archivesName = archives_base_name
 
@@ -47,7 +53,6 @@ val branch = "headless-$loader"
 
 repositories {
     mavenCentral()
-    maven("https://thedarkcolour.github.io/KotlinForForge/")
     maven("https://jitpack.io")
 }
 
@@ -80,9 +85,38 @@ minecraft {
     }
 }
 
+/** Kotlin travels inside the jar: no Kotlin language loader is involved, and the versions this jar
+ *  targets have nobody else to provide a Kotlin new enough for classes compiled by 2.4. See tasks.jar. */
+val bundledKotlin by configurations.creating
+
 dependencies {
     minecraft("net.minecraftforge:forge:${minecraft_version}-${loader_version}")
-    implementation("thedarkcolour:kotlinforforge:${kff_version}")
+    // Compiled against normally, and unpacked into the jar by tasks.jar: the framework's runtime
+    // dependencies, which nobody else provides on the game versions this jar targets.
+    listOf(
+        "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version",
+        "org.jetbrains.kotlinx:kotlinx-coroutines-core:$coroutines_version",
+        "org.jetbrains.kotlinx:kotlinx-serialization-core:$serialization_version",
+        "org.jetbrains.kotlinx:kotlinx-serialization-json:$serialization_version",
+    ).forEach {
+        implementation(it)
+        bundledKotlin(it)
+    }
+    // Compiled against, deliberately NOT unpacked into the jar. Forge puts slf4j on the JPMS module
+    // path from 1.17 on, and FML turns every mod jar into an automatic module exporting all of its
+    // packages, so a copy of slf4j next to our own classes stops the game before any mod loads:
+    //   java.lang.module.ResolutionException: Modules kotlinmcuibackend and org.slf4j export
+    //   package org.slf4j.helpers to module forge
+    // Every Forge that can load the core library already ships slf4j-api plus a binding (also from
+    // 1.17 on, which is what the core library's `lowcodefml` requirement pins anyway), so there is
+    // nothing left for a bundle to supply here. The Fabric side has no module layer and no slf4j of
+    // its own on the older game versions, which is why its recipe does bundle this pair.
+    listOf(
+        "org.slf4j:slf4j-api:$slf4j_version",
+        "org.slf4j:slf4j-jdk14:$slf4j_version",
+    ).forEach {
+        implementation(it)
+    }
     val jarFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version.jar")
     val sourceFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version-sources.jar")
     if(jarFile.exists() && sourceFile.exists()) {
@@ -99,17 +133,35 @@ kotlin {
     jvmToolchain(toolkit_version.toInt())
     compilerOptions {
         jvmTarget.set(JvmTarget.valueOf("JVM_$java_version"))
+        // The jar has to load on the Java 8 the old game versions run on, so the API surface is
+        // checked against 1.8 rather than the toolchain that compiles it.
+        freeCompilerArgs.add("-Xjdk-release=1.8")
     }
 }
 
 java {
     withSourcesJar()
-    sourceCompatibility = JavaVersion.valueOf("VERSION_$java_version")
-    targetCompatibility = JavaVersion.valueOf("VERSION_$java_version")
+    // Deliberately the toolchain, not java_version. This pair is what Gradle hands to *dependency
+    // resolution* as the org.gradle.jvm.version attribute, and Forge 1.17+ publishes every one of
+    // its modules as 17-only, so asking for 1.8 here makes them unresolvable. What this module
+    // actually emits is pinned separately, by the Kotlin jvmTarget and -Xjdk-release above and by
+    // javac's --release below, and that is what lets the one jar load on a Java 8 server.
+    sourceCompatibility = JavaVersion.toVersion(toolkit_version)
+    targetCompatibility = JavaVersion.toVersion(toolkit_version)
     toolchain.languageVersion.set(JavaLanguageVersion.of(toolkit_version.toInt()))
 }
 tasks.withType<JavaCompile>().configureEach {
-    options.release.set(java_version.toInt())
+    options.release.set(java_release)
+}
+
+// The Kotlin plugin derives the org.gradle.jvm.version used to *resolve* dependencies from
+// jvmTarget, so a jvmTarget of 1.8 - which the emitted classes need - would ask Forge 1.17+ for
+// Java 8 modules it never publishes. Only the consuming side is raised here; what comes out of the
+// compiler is still Java 8, because that is decided by jvmTarget, -Xjdk-release and --release.
+configurations.configureEach {
+    if (isCanBeResolved) {
+        attributes.attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, toolkit_version.toInt())
+    }
 }
 
 val sourcesJar = tasks.named<Jar>("sourcesJar").get()
@@ -119,6 +171,19 @@ sourcesJar.from("LICENSE")
 
 tasks.jar {
     from("LICENSE")
+    // Self-contained Kotlin: the standard library is unpacked into the mod jar instead of being
+    // required from a language-loader mod, because the versions this jar targets do not have one.
+    // Every loader puts a mod's own jar on its classpath, so the classes are visible to this mod
+    // and to the framework it loads.
+    //
+    // Read through `elements` rather than iterating the configuration directly: a Configuration is
+    // an Iterable<File>, so the obvious `bundledKotlin.map { zipTree(it) }` resolves it right there
+    // during configuration. ForgeGradle adds a content filter to a repository of its own in
+    // afterEvaluate, and Gradle rejects that once any resolution has already observed it.
+    from(bundledKotlin.elements.map { jars -> jars.map { zipTree(it.asFile) } }) {
+        exclude("META-INF/MANIFEST.MF", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+    }
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     finalizedBy("reobfJar")
 }
 
@@ -145,7 +210,6 @@ tasks.processResources {
         "loader" to loader,
         "loader_version" to loader_version,
         "loader_version_range" to loader_version_range,
-        "kff_version" to kff_version,
     )
     inputs.properties(map)
     filesMatching("META-INF/mods.toml") { expand(map) }
@@ -179,9 +243,9 @@ publishMods {
     modrinth {
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
-        requires("kotlin-for-forge","kotlinmcui")
+        requires("kotlinmcui")
         minecraftVersionRange {
-            start = minecraft_version
+            start = "1.16.5"
             end = minecraft_version
         }
     }
