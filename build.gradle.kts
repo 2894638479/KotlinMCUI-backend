@@ -117,14 +117,22 @@ dependencies {
     ).forEach {
         implementation(it)
     }
-    val jarFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version.jar")
-    val sourceFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version-sources.jar")
-    if(jarFile.exists() && sourceFile.exists()) {
+    // A sibling core checkout means we are developing against it, so quietly taking the published
+    // version instead would build against a different core without saying so. Only a clean checkout
+    // that has no sibling (CI, a fresh clone) may take the published coordinate.
+    val sibling = rootProject.file("../kotlinmcui")
+    if(sibling.isDirectory) {
+        val jarFile = sibling.resolve("build/libs/kotlinmcui-$kotlinmcui_version.jar")
+        val sourceFile = sibling.resolve("build/libs/kotlinmcui-$kotlinmcui_version-sources.jar")
+        check(jarFile.exists()) {
+            "the sibling core checkout has no jar: run `./gradlew jar` in ../kotlinmcui (looked for ${jarFile.path})"
+        }
+        check(sourceFile.exists()) {
+            "the sibling core checkout has no sources jar: run `./gradlew sourcesJar` in ../kotlinmcui (looked for ${sourceFile.path})"
+        }
         logger.lifecycle("KotlinMCUI: using the local build at ${jarFile.path}")
         implementation(files(jarFile.path))
-        compileOnly(files(sourceFile.path))
-    } else {
-        logger.lifecycle("KotlinMCUI: local jars missing, falling back to JitPack v$kotlinmcui_version")
+        compileOnly(files(sourceFile.path))    } else {
         implementation("com.github.2894638479:KotlinMCUI:v$kotlinmcui_version")
     }
 }
