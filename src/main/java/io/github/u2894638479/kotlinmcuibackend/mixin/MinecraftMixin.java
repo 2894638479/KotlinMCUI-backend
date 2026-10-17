@@ -30,5 +30,8 @@ public class MinecraftMixin {
         // whether a page could actually be opened from there.
         LogUtils.getLogger().info("kotlinmcuibackend: platform published from Minecraft.<init> RETURN");
         DslRuntime.INSTANCE.platformReady(() -> Platform.INSTANCE);
+        // A platform exists now, so this backend's root can be resolved: the process root when it
+        // registered first, a root of its own otherwise.
+        RootProvider.INSTANCE.acquireRoot();
     }
 }
