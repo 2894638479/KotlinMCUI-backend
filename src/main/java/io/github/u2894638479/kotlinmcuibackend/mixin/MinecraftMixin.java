@@ -2,8 +2,9 @@ package io.github.u2894638479.kotlinmcuibackend.mixin;
 
 import com.mojang.blaze3d.platform.Window;
 import com.mojang.logging.LogUtils;
-import io.github.u2894638479.kotlinmcuibackend.DefaultBackend;
 import io.github.u2894638479.kotlinmcuibackend.Input;
+import io.github.u2894638479.kotlinmcuibackend.Platform;
+import io.github.u2894638479.kotlinmcuibackend.RootProvider;
 import io.github.u2894638479.kotlinmcui.backend.DslRuntime;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.main.GameConfig;
@@ -23,9 +24,11 @@ public class MinecraftMixin {
     @Inject(method = "<init>", at = @At("RETURN"))
     void kotlinmcuibackend$registerEventCallbacks(GameConfig gameConfig, CallbackInfo ci) {
         Input.INSTANCE.register(window.getWindow());
-        // Tells the report which hook published the backend; the framework's own preview log says
+        // The main root is built from the first registered provider, so registering comes first.
+        DslRuntime.INSTANCE.registerProvider(RootProvider.INSTANCE);
+        // Tells the report which hook published the platform; the framework's own preview log says
         // whether a page could actually be opened from there.
-        LogUtils.getLogger().info("kotlinmcuibackend: backend published from Minecraft.<init> RETURN");
-        DslRuntime.INSTANCE.platformReady(() -> DefaultBackend.INSTANCE);
+        LogUtils.getLogger().info("kotlinmcuibackend: platform published from Minecraft.<init> RETURN");
+        DslRuntime.INSTANCE.platformReady(() -> Platform.INSTANCE);
     }
 }

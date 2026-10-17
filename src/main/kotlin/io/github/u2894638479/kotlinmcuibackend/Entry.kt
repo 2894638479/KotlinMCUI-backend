@@ -26,7 +26,7 @@ internal class Entry {
                 // The factory only builds its screen when the mod-list button is pressed, long after
                 // the backend has been published.
                 container.registerExtensionPoint(IConfigScreenFactory::class.java) {
-                    IConfigScreenFactory { _, _ -> DefaultBackend.create("DSL Entry") { DslEntryPage() }.screen }
+                    IConfigScreenFactory { _, _ -> ScreenFactory.create("DSL Entry") { DslEntryPage() }.screen }
                 }
             }
         }
