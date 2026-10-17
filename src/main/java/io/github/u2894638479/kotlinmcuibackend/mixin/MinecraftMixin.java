@@ -30,5 +30,8 @@ public class MinecraftMixin {
         // waits for, so publish the platform. The lambda is lazy on purpose - forcing
         // Platform here would initialize it too early.
         DslRuntime.INSTANCE.platformReady(() -> Platform.INSTANCE);
+        // A platform exists now, so this backend's root can be resolved: the process root when it
+        // registered first, a root of its own otherwise.
+        RootProvider.INSTANCE.acquireRoot();
     }
 }
