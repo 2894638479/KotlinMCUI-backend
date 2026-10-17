@@ -26,7 +26,7 @@ internal class Entry {
             val container = ModList.get().getModContainerById("kotlinmcuibackend").orElseThrow()
             container.registerExtensionPoint(ConfigScreenHandler.ConfigScreenFactory::class.java) {
                 ConfigScreenHandler.ConfigScreenFactory { _: Minecraft, _: Screen ->
-                    DefaultBackend.create("DSL Entry") { DslEntryPage() }.screen
+                    ScreenFactory.create("DSL Entry") { DslEntryPage() }.screen
                 }
             }
             dslLogger.info("config screen registered")

@@ -1,8 +1,9 @@
 package io.github.u2894638479.kotlinmcuibackend.mixin;
 
 import com.mojang.blaze3d.platform.Window;
-import io.github.u2894638479.kotlinmcuibackend.DefaultBackend;
 import io.github.u2894638479.kotlinmcuibackend.Input;
+import io.github.u2894638479.kotlinmcuibackend.Platform;
+import io.github.u2894638479.kotlinmcuibackend.RootProvider;
 import io.github.u2894638479.kotlinmcui.backend.DslRuntime;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.main.GameConfig;
@@ -22,9 +23,12 @@ public class MinecraftMixin {
     @Inject(method = "<init>", at = @At("RETURN"))
     void kotlinmcuibackend$registerEventCallbacks(GameConfig gameConfig, CallbackInfo ci) {
         Input.INSTANCE.register(window.getWindow());
+        // The main root is built from the first registered provider, so registering comes first:
+        // publishing the platform can already build a root, because a preview asks for a page.
+        DslRuntime.INSTANCE.registerProvider(RootProvider.INSTANCE);
         // The window exists and the client is constructed, which is the point the framework
-        // waits for, so publish the backend. The lambda is lazy on purpose - forcing
-        // DefaultBackend here would initialize it too early.
-        DslRuntime.INSTANCE.platformReady(() -> DefaultBackend.INSTANCE);
+        // waits for, so publish the platform. The lambda is lazy on purpose - forcing
+        // Platform here would initialize it too early.
+        DslRuntime.INSTANCE.platformReady(() -> Platform.INSTANCE);
     }
 }
