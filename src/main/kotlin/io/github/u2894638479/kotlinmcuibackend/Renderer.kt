@@ -46,18 +46,14 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     /**
      * Measurement hooks, off unless a system property asks for them.
      *
-     * `-Dkotlinmcui.flush.stats=true` counts and times every batch submit and prints one line per frame;
-     * `-Dkotlinmcui.flush.none=true` skips the submit entirely - wrong to look at, but it gives the upper
-     * bound of what the ordering boundary costs on the same page. `-Dkotlinmcui.flush.barrier=true` turns
-     * `flush()` into a deferred barrier: the batch is only submitted when the next draw is of another kind,
-     * which is the cheapest a boundary can be without reordering anything.
+     * `-Dkotlinmcui.flush.stats=true` counts replay batches and measures their CPU submission time.
+     * Native item and tooltip draws are not included in that batch count.
      */
     private val flushStats = System.getProperty("kotlinmcui.flush.stats") != null
     private var flushCount = 0L
     private var flushNanos = 0L
     private var lastFrameCount = 0L
     private var lastFrameNanos = 0L
-    private var lastKind = -1
     private var alternations = 0L
     private var lastFrameAlternations = 0L
 
@@ -87,6 +83,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
 
     /** Start a frame's draw record; the sorter works on one frame at a time. */
     internal fun beginFrameTrace() {
+        verifier?.beginFrame()
         runCount = 0
         // A frame that threw while drawing must not leave its half-recorded list to the next one.
         drawCount = 0
@@ -145,13 +142,13 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     }
 
     /**
-     * The fewest kind changes a reordering backend would need, measured by a greedy over the declared order.
+     * A kind-only greedy estimate for the legacy diagnostic trace.
      *
      * Two draws that do not overlap can swap without changing a pixel, so only the overlapping pairs pin the
      * order; any order that keeps those pairs is the same picture. This walks such an order, sticking to the
      * current kind whenever one is available and switching only when the overlap constraints force it - the
-     * number it returns is an upper bound on the optimum, so it is enough to decide whether reordering is
-     * worth building.
+     * number it returns is an upper bound on the optimum, so it is only an estimate of possible
+     * batching. Actual batches also distinguish textures and glyph render types.
      */
     internal fun takeFrameOrderSwitches(): Int {
         if(!orderStats || runCount == 0) return 0
@@ -200,24 +197,35 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     internal val tracingFlushes get() = flushStats
 
     /**
-     * Draw-order recording, off unless `-Dkotlinmcui.order.reorder=true`.
+     * Reordering is on by default; `-Dkotlinmcui.order.reorder=false` replays the same vertices in
+     * declaration order, merging only adjacent draws of the same type.
      *
-     * With it on a draw is not submitted where it is declared: it appends its screen-space vertices
-     * to a display list, and the list is replayed in an order that keeps every overlapping pair in
-     * declared order and otherwise groups equal render types, because a group is one batch. The
-     * vertices are the ones the platform would have written, so the replay is the same picture with
-     * fewer boundaries.
+     * Each draw appends its screen-space vertices to a display list. The optimized order keeps every
+     * overlapping pair in declaration order and groups independent draws of equal render types.
      */
     private val reorder = System.getProperty("kotlinmcui.order.reorder") != "false"
+    private val configuredWindow = System.getProperty("kotlinmcui.order.window")?.toInt()?.also {
+        require(it >= 0) { "kotlinmcui.order.window must be non-negative" }
+    }
 
     /**
      * The safety net under the sorter, on whenever [reorder] is on.
      *
      * After sorting, every pair that overlaps must still be in declared order; a violation throws
-     * rather than draw a different picture. `-Dkotlinmcui.order.assert=false` turns it off, which is
-     * only useful to prove that it fires.
+     * rather than draw a different picture. `-Dkotlinmcui.order.assert=false` turns it off, for
+     * profiling or negative-control tests.
      */
     private val assertOrder = reorder && System.getProperty("kotlinmcui.order.assert") != "false"
+    private val verifier = if(System.getProperty("kotlinmcui.order.verify") == "true") ReplayVerifier() else null
+    init { require(verifier == null || reorder) { "order verification requires reordering to be enabled" } }
+    private var referenceOrder = IntArray(64)
+    internal val orderMode get() = when {
+        !reorder -> "ordered"
+        configuredWindow == null -> "adaptive"
+        configuredWindow == 0 -> "global"
+        else -> "window$configuredWindow"
+    }
+    internal val verifyingOrder get() = verifier != null
 
     /** One recorded draw: its kind, the batch it belongs to, the vertices it owns, and their box. */
     private var drawCount = 0
@@ -257,9 +265,12 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
 
     /** The sort's output and whatever it needs to get there; all reused, so a frame allocates none. */
     private var orderIdx = IntArray(64)
-    private var predCount = IntArray(64)
-    private var doneFlag = BooleanArray(64)
+    private val drawOrder = DrawOrder()
     private var positionAt = IntArray(64)
+    private var checkLeft = FloatArray(64)
+    private var checkTop = FloatArray(64)
+    private var checkRight = FloatArray(64)
+    private var checkBottom = FloatArray(64)
 
     /** The draw being recorded, if any. Draws do not nest, so one slot describes the whole list. */
     private var openKind = KIND_FILL
@@ -279,6 +290,8 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     /** The frame is over: whatever the decorators left in the list is replayed now. */
     internal fun endFrame(renderParam: GuiGraphics) {
         commit(renderParam)
+        renderParam.flush()
+        verifier?.endFrame()
     }
 
     private fun appendVertex(x: Float, y: Float, z: Float, color: Int, u: Float, v: Float, lightU: Int, lightV: Int) {
@@ -397,10 +410,11 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
             drawTop = drawTop.copyOf(capacity)
             drawRight = drawRight.copyOf(capacity)
             drawBottom = drawBottom.copyOf(capacity)
-            orderIdx = orderIdx.copyOf(capacity)
-            predCount = predCount.copyOf(capacity)
-            doneFlag = doneFlag.copyOf(capacity)
             positionAt = positionAt.copyOf(capacity)
+            checkLeft = FloatArray(capacity)
+            checkTop = FloatArray(capacity)
+            checkRight = FloatArray(capacity)
+            checkBottom = FloatArray(capacity)
         }
         val key = typeKeyOf(openKind,openTexture,openText)
         val i = drawCount++
@@ -450,46 +464,38 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         endDraw()
     }
 
-    /** Whether two recorded draws cover a common pixel, which is the one thing that pins their order. */
-    private fun boundsOverlap(a: Int, b: Int) =
-        drawLeft[a] < drawRight[b] && drawLeft[b] < drawRight[a] &&
-            drawTop[a] < drawBottom[b] && drawTop[b] < drawBottom[a]
-
     /**
      * The assertion's own overlap: recomputed from the recorded vertices instead of the cached box.
      *
-     * It means the same thing as [boundsOverlap] - two draws that share a pixel pin each other's order -
+     * It means the same thing as the sorter's overlap test - two draws that share a pixel pin each other's order -
      * but it is a second implementation on purpose. A cached box that was never updated, or updated with
      * the wrong draw, blinds the sorter and is caught here; a slack pixel would instead have made the
      * assertion reject orders the sorter is allowed to produce.
      */
-    private fun vertexOverlap(a: Int, b: Int): Boolean {
-        var aLeft = Float.MAX_VALUE
-        var aTop = Float.MAX_VALUE
-        var aRight = -Float.MAX_VALUE
-        var aBottom = -Float.MAX_VALUE
-        var bLeft = Float.MAX_VALUE
-        var bTop = Float.MAX_VALUE
-        var bRight = -Float.MAX_VALUE
-        var bBottom = -Float.MAX_VALUE
-        for(i in drawFirst[a] until drawFirst[a] + drawVerts[a]) {
-            val x = vx[i]
-            val y = vy[i]
-            if(x < aLeft) aLeft = x
-            if(x > aRight) aRight = x
-            if(y < aTop) aTop = y
-            if(y > aBottom) aBottom = y
+    private fun rebuildCheckBounds(count: Int) {
+        for(draw in 0 until count) {
+            var l = Float.MAX_VALUE
+            var t = Float.MAX_VALUE
+            var r = -Float.MAX_VALUE
+            var b = -Float.MAX_VALUE
+            for(i in drawFirst[draw] until drawFirst[draw]+drawVerts[draw]) {
+                val x = vx[i]
+                val y = vy[i]
+                if(x < l) l = x
+                if(x > r) r = x
+                if(y < t) t = y
+                if(y > b) b = y
+            }
+            checkLeft[draw] = l
+            checkTop[draw] = t
+            checkRight[draw] = r
+            checkBottom[draw] = b
         }
-        for(i in drawFirst[b] until drawFirst[b] + drawVerts[b]) {
-            val x = vx[i]
-            val y = vy[i]
-            if(x < bLeft) bLeft = x
-            if(x > bRight) bRight = x
-            if(y < bTop) bTop = y
-            if(y > bBottom) bBottom = y
-        }
-        return aLeft < bRight && bLeft < aRight && aTop < bBottom && bTop < aBottom
     }
+
+    private fun vertexOverlap(a: Int, b: Int) =
+        checkLeft[a] < checkRight[b] && checkLeft[b] < checkRight[a] &&
+            checkTop[a] < checkBottom[b] && checkTop[b] < checkBottom[a]
 
     /**
      * Puts the recorded draws in replay order.
@@ -501,48 +507,30 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
      */
     private fun sortDraws() {
         val n = drawCount
-        for(j in 0 until n) {
-            var count = 0
-            for(i in 0 until j) if(boundsOverlap(i,j)) count++
-            predCount[j] = count
-            doneFlag[j] = false
-        }
-        var current = -1
-        for(slot in 0 until n) {
-            var pick = -1
-            for(j in 0 until n) {
-                if(doneFlag[j] || predCount[j] != 0 || drawType[j] != current) continue
-                pick = j
-                break
-            }
-            if(pick < 0) {
-                for(j in 0 until n) {
-                    if(doneFlag[j] || predCount[j] != 0) continue
-                    pick = j
-                    break
-                }
-                if(pick < 0) error("kotlinmcui reorder: the declared order left no draw available")
-            }
-            orderIdx[slot] = pick
-            doneFlag[pick] = true
-            current = drawType[pick]
-            for(j in pick + 1 until n) if(boundsOverlap(pick,j)) predCount[j]--
-        }
-        // The pass above cannot invert an overlapping pair, but it is the one thing the picture
-        // depends on, so it is checked against the declaration instead of being trusted.
-        //
-        // The check uses its own, stricter notion of overlap (every box grown by a pixel) rather than
-        // calling [boundsOverlap]: a mistake in the sorter's predicate would otherwise blind the very
-        // assertion meant to catch it. A pixel of slack also covers what geometry does outside its own
-        // box - antialiasing at an edge - at the cost of rejecting a few merges that were legal.
+        val window = configuredWindow ?: if(n <= 512) 0 else 128
+        val size = if(window == 0) n else window
+        orderIdx = drawOrder.sort(n,drawType,drawLeft,drawTop,drawRight,drawBottom,reorder,window)
+        // Recompute coverage from vertices independently of the sorter's cached boxes.
         if(assertOrder) {
-            for(slot in 0 until n) positionAt[orderIdx[slot]] = slot
-            for(a in 0 until n) for(b in a + 1 until n) {
-                if(!vertexOverlap(a,b) || positionAt[a] < positionAt[b]) continue
-                throw IllegalStateException(
-                    "kotlinmcui reorder inverted an overlapping pair: ${describe(a)} declared before " +
-                        "${describe(b)}, replayed at ${positionAt[a]} and ${positionAt[b]}"
-                )
+            rebuildCheckBounds(n)
+            java.util.Arrays.fill(positionAt,0,n,-1)
+            for(slot in 0 until n) {
+                val draw = orderIdx[slot]
+                check(draw in 0 until n && positionAt[draw] == -1) { "draw order is not a permutation" }
+                check(draw/size == slot/size) { "draw order crossed its window boundary" }
+                positionAt[draw] = slot
+            }
+            var first = 0
+            while(first < n) {
+                val end = minOf(n,first+size)
+                for(a in first until end) for(b in a+1 until end) {
+                    if(positionAt[a] < positionAt[b] || !vertexOverlap(a,b)) continue
+                    throw IllegalStateException(
+                        "kotlinmcui reorder inverted an overlapping pair: ${describe(a)} declared before " +
+                            "${describe(b)}, replayed at ${positionAt[a]} and ${positionAt[b]}"
+                    )
+                }
+                first = end
             }
         }
     }
@@ -562,27 +550,48 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
      * per run, so `count` keeps meaning "batches that went out" in both modes.
      */
     private fun commit(renderParam: GuiGraphics) {
-        if(!reorder || drawCount == 0) return
+        if(drawCount == 0) return
         sortDraws()
+        val sorted = orderIdx
+        val check = verifier
+        if(check == null) replay(renderParam,true)
+        else {
+            renderParam.flush()
+            if(referenceOrder.size < drawCount) referenceOrder = IntArray(drawCount)
+            for(i in 0 until drawCount) referenceOrder[i] = i
+            try {
+                check.compare { optimized ->
+                    orderIdx = if(optimized) sorted else referenceOrder
+                    replay(renderParam,optimized)
+                }
+            } finally { orderIdx = sorted }
+        }
+        drawCount = 0
+        vertexCount = 0
+    }
+
+    private fun replay(renderParam: GuiGraphics, measured: Boolean) {
         var i = 0
         while(i < drawCount) {
             val key = drawType[orderIdx[i]]
             // Counted here rather than over the declared draws: this is the sequence that is submitted.
-            if(lastRunType >= 0 && key != lastRunType) alternations++
-            lastRunType = key
+            if(measured) {
+                if(lastRunType >= 0 && key != lastRunType) alternations++
+                lastRunType = key
+            }
             var j = i + 1
             while(j < drawCount && drawType[orderIdx[j]] == key) j++
-            val start = System.nanoTime()
+            val start = if(flushStats && measured) System.nanoTime() else 0L
             // A text run leaves its batch in the buffer source, so the next run has to flush it.
             renderParam.flush()
             emitRun(renderParam,i,j)
-            flushNanos += System.nanoTime() - start
-            flushCount++
+            if(measured) {
+                if(flushStats) flushNanos += System.nanoTime() - start
+                flushCount++
+            }
             i = j
         }
         renderParam.flush()
-        drawCount = 0
-        vertexCount = 0
     }
 
     /** One batch: [from],[to) is a maximal run of one type key in [orderIdx]. */
@@ -635,7 +644,11 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
             RenderSystem.setShader(GameRenderer::getPositionColorShader)
         } else {
             RenderSystem.setShader(GameRenderer::getPositionColorTexShader)
-            RenderSystem.setShaderTexture(0,texture)
+            val manager = Minecraft.getInstance().textureManager
+            // A failed first load can register a replacement but return the unloaded original.
+            // Resolve the registered object without retaining IDs across native/reload boundaries.
+            manager.getTexture(texture)
+            RenderSystem.setShaderTexture(0,manager.getTexture(texture).id)
         }
         RenderSystem.enableBlend()
         RenderSystem.defaultBlendFunc()
@@ -717,45 +730,14 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     }
 
 
-    /** The real submit; every counter goes here, so "flush was called" and "a batch went out" stay apart. */
-    private fun submit(renderParam: GuiGraphics) {
-        if(flushStats) {
-            val start = System.nanoTime()
-            renderParam.flush()
-            flushNanos += System.nanoTime() - start
-        } else renderParam.flush()
-        flushCount++
-    }
-
     /** A frame end or a scope change cannot wait for the next draw: get the queue out now. */
     private fun forceSubmit(renderParam: GuiGraphics) {
         scissorSubmits++
         // The scissors are raster state: what is inside them may be reordered, what is outside may not.
-        if(reorder) commit(renderParam) else submit(renderParam)
+        commit(renderParam)
     }
 
-    /**
-     * Record the kind of the draw that is about to be queued.
-     *
-     * In barrier mode a deferred barrier only has to become a submit when the kind changes: draws of one
-     * kind sit in one batch and keep their order, so the boundary is free.
-     */
-    private fun note(renderParam: GuiGraphics, kind: Int) {
-        val switches = kind != lastKind
-        // Under reorder the alternation that reaches the screen is the replayed one, counted in commit.
-        if(switches && !reorder) alternations++
-        lastKind = kind
-    }
-
-    /**
-     * The same, carrying the rectangle the draw covers.
-     *
-     * A sorter needs nothing else from a draw: it is a kind plus the pixels it can touch. The two-argument
-     * form stays for draws that cannot state a box (a triangle list), and they simply do not take part in the
-     * ordering analysis.
-     */
-    private fun note(renderParam: GuiGraphics, kind: Int, rect: Rect) {
-        note(renderParam, kind)
+    private fun note(kind: Int, rect: Rect) {
         if(!orderStats) return
         val left = rect.left.pixelsOrElse<Float> { return }
         val top = rect.top.pixelsOrElse<Float> { return }
@@ -767,7 +749,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     context(renderParam:GuiGraphics, ctx: DslScaleContext)
     override fun renderButton(rect: Rect, highlighted: Boolean, active: Boolean, color: Color) {
         if(rect.isEmpty) return
-        note(renderParam, KIND_TEXTURE, rect)
+        note(KIND_TEXTURE, rect)
         var textureY = 0
         if(highlighted) textureY += 20
         if(active) textureY += 40
@@ -788,9 +770,8 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
      * hue and two blacks, which is affine along neither axis. Every path that can show the split
      * therefore emits the pair above itself rather than submitting one quad.
      *
-     * A textured draw whose corners share a colour takes the vanilla blit path, where the split
-     * cannot be observed. The remaining cases — untextured, and per-corner colours over a texture
-     * — go through the immediate triangle path, which is also what [renderTriangles] uses.
+     * Uniformly tinted textures record the vanilla blit split; other quads record the explicit
+     * triangle pair. Replay uses these same vertices in either ordering mode.
      */
     context(renderParam: GuiGraphics)
     override fun renderQuad(
@@ -801,7 +782,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         val r = rect.right.pixelsOrElse<Float> { return }
         val b = rect.bottom.pixelsOrElse<Float> { return }
         val textured = image != null && image.source is ImageSource.Resource && uv != null
-        note(renderParam, if(textured) KIND_TEXTURE else KIND_FILL, rect)
+        note(if(textured) KIND_TEXTURE else KIND_FILL, rect)
         if(!textured) {
             val matrix = renderParam.pose().last().pose()
             val projected = perspective
@@ -817,13 +798,11 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
                     immediate(null) { vc, _ -> emitQuad(vc,identity,cornerX,cornerY,lt,rt,lb,rb) }
                     return
                 }
-                if(reorder) record(KIND_FILL) { vc -> emitQuad(vc,identity,cornerX,cornerY,lt,rt,lb,rb) }
-                else immediate(null) { vc, _ -> emitQuad(vc,identity,cornerX,cornerY,lt,rt,lb,rb) }
+                record(KIND_FILL) { vc -> emitQuad(vc,identity,cornerX,cornerY,lt,rt,lb,rb) }
                 return
             }
             corners(l,t,r,b)
-            if(reorder) record(KIND_FILL) { vc -> emitQuad(vc,matrix,cornerX,cornerY,lt,rt,lb,rb) }
-            else immediate(null) { vc, m -> emitQuad(vc,m,cornerX,cornerY,lt,rt,lb,rb) }
+            record(KIND_FILL) { vc -> emitQuad(vc,matrix,cornerX,cornerY,lt,rt,lb,rb) }
             return
         }
         if(lt == rt && rt == lb && lb == rb) {
@@ -835,13 +814,9 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         val v0 = uv.top.pixelsOrElse<Float> { return } / image.height.pixelsOrElse<Float> { return }
         val v1 = uv.bottom.pixelsOrElse<Float> { return } / image.height.pixelsOrElse<Float> { return }
         corners(l,t,r,b)
-        if(reorder) {
-            val location = image.texture() ?: return
-            val matrix = renderParam.pose().last().pose()
-            record(KIND_TEXTURE, location) { vc ->
-                emitTexturedQuad(vc,matrix,cornerX,cornerY,u0,u1,v0,v1,lt,rt,lb,rb)
-            }
-        } else immediate(image) { vc, matrix ->
+        val location = image.texture() ?: return
+        val matrix = renderParam.pose().last().pose()
+        record(KIND_TEXTURE, location) { vc ->
             emitTexturedQuad(vc,matrix,cornerX,cornerY,u0,u1,v0,v1,lt,rt,lb,rb)
         }
     }
@@ -852,7 +827,6 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         // draws as colour only, exactly like an empty holder.
         val img = image?.takeIf { it.source is ImageSource.Resource }
         val kind = if(img == null) KIND_FILL else KIND_TEXTURE
-        note(renderParam, kind)
         if(orderStats) {
             // A triangle list has no rectangle, so the sorter gets the closest one: the box it can touch.
             var minX = Float.MAX_VALUE
@@ -876,23 +850,9 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         if(colors.size * stride != vertices.size || colors.size % 3 != 0) return
         val imageW = if(img == null) 0f else img.width.pixelsOrElse<Float> { return }
         val imageH = if(img == null) 0f else img.height.pixelsOrElse<Float> { return }
-        if(reorder) {
-            val location = if(img == null) null else img.texture() ?: return
-            val matrix = renderParam.pose().last().pose()
-            record(if(img == null) KIND_FILL else KIND_TEXTURE, location) { vc ->
-                var i = 0
-                var c = 0
-                while(i < vertices.size) {
-                    vc.vertex(matrix,vertices[i],vertices[i + 1],0f)
-                    if(img != null) vc.uv(vertices[i + 2] / imageW,vertices[i + 3] / imageH)
-                    vc.color(Color(colors[c])).endVertex()
-                    i += stride
-                    c++
-                }
-            }
-            return
-        }
-        immediate(img) { vc, matrix ->
+        val location = if(img == null) null else img.texture() ?: return
+        val matrix = renderParam.pose().last().pose()
+        record(if(img == null) KIND_FILL else KIND_TEXTURE, location) { vc ->
             var i = 0
             var c = 0
             while(i < vertices.size) {
@@ -924,39 +884,30 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         val u1 = (uv.right / image.width).toFloat()
         val v0 = (uv.top / image.height).toFloat()
         val v1 = (uv.bottom / image.height).toFloat()
-        if(reorder) {
-            // The vanilla path writes four corners of one quad, in this order; the replay has to keep
-            // the same split, which is the one mc's own quad indices use.
-            val matrix = renderParam.pose().last().pose()
-            val red = (color.rFloat * 255f).toInt()
-            val green = (color.gFloat * 255f).toInt()
-            val blue = (color.bFloat * 255f).toInt()
-            val alpha = (color.aFloat * 255f).toInt()
-            val left = rect.left.toFloat()
-            val top = rect.top.toFloat()
-            val right = rect.right.toFloat()
-            val bottom = rect.bottom.toFloat()
-            record(KIND_TEXTURE, location) { vc ->
-                vc.vertex(matrix,left,top,0f).color(red,green,blue,alpha).uv(u0,v0).endVertex()
-                vc.vertex(matrix,left,bottom,0f).color(red,green,blue,alpha).uv(u0,v1).endVertex()
-                vc.vertex(matrix,right,bottom,0f).color(red,green,blue,alpha).uv(u1,v1).endVertex()
-                vc.vertex(matrix,right,bottom,0f).color(red,green,blue,alpha).uv(u1,v1).endVertex()
-                vc.vertex(matrix,right,top,0f).color(red,green,blue,alpha).uv(u1,v0).endVertex()
-                vc.vertex(matrix,left,top,0f).color(red,green,blue,alpha).uv(u0,v0).endVertex()
-            }
-            return
+        // The vanilla path writes four corners of one quad, in this order; the replay has to keep
+        // the same split, which is the one mc's own quad indices use.
+        val matrix = renderParam.pose().last().pose()
+        val red = (color.rFloat * 255f).toInt()
+        val green = (color.gFloat * 255f).toInt()
+        val blue = (color.bFloat * 255f).toInt()
+        val alpha = (color.aFloat * 255f).toInt()
+        val left = rect.left.toFloat()
+        val top = rect.top.toFloat()
+        val right = rect.right.toFloat()
+        val bottom = rect.bottom.toFloat()
+        record(KIND_TEXTURE, location) { vc ->
+            vc.vertex(matrix,left,top,0f).color(red,green,blue,alpha).uv(u0,v0).endVertex()
+            vc.vertex(matrix,left,bottom,0f).color(red,green,blue,alpha).uv(u0,v1).endVertex()
+            vc.vertex(matrix,right,bottom,0f).color(red,green,blue,alpha).uv(u1,v1).endVertex()
+            vc.vertex(matrix,right,bottom,0f).color(red,green,blue,alpha).uv(u1,v1).endVertex()
+            vc.vertex(matrix,right,top,0f).color(red,green,blue,alpha).uv(u1,v0).endVertex()
+            vc.vertex(matrix,left,top,0f).color(red,green,blue,alpha).uv(u0,v0).endVertex()
         }
-        renderParam.innerBlit(
-            location,
-            rect.left,rect.right,rect.top,rect.bottom,0,
-            u0,u1,v0,v1,
-            color.rFloat,color.gFloat,color.bFloat,color.aFloat
-        )
     }
 
     /**
-     * The immediate triangle path. It flushes per call, so it is reserved for what the batched
-     * quad buffer cannot express: a triangle list, or per-vertex colours and UVs.
+     * Fallback for projections whose corners have no finite screen bounds. Prior recorded work
+     * is committed before this path is used.
      */
     context(renderParam: GuiGraphics)
     private inline fun immediate(image: ImageHolder?, block: (VertexConsumer, Matrix4f) -> Unit) {
@@ -985,7 +936,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
 
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderContainer(rect: Rect) {
-        note(renderParam, KIND_TEXTURE, rect)
+        note(KIND_TEXTURE, rect)
         ImageStrategy.nineSlice(
             Rect(0.px,0.px,248.px,166.px),Rect(3.px,3.px,245.px,163.px),ctx.scale
         ).render(rect,ImageHolder(ImageSource.Resource("minecraft:textures/gui/demo_background.png"),256.px,256.px),Color.WHITE)
@@ -993,7 +944,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
 
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderSlot(rect: Rect) {
-        note(renderParam, KIND_TEXTURE, rect)
+        note(KIND_TEXTURE, rect)
         ImageStrategy.nineSlice(
             Rect(7.px,141.px,25.px,159.px),Rect(8.px,142.px,24.px,158.px),ctx.scale
         ).render(rect,ImageHolder(ImageSource.Resource("minecraft:textures/gui/container/inventory.png"),256.px,256.px),Color.WHITE)
@@ -1004,7 +955,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         // A tooltip is the platform's own drawing, not vertices this backend could replay out of
         // order: everything declared before it goes out first.
         barrier(renderParam)
-        note(renderParam, KIND_TEXTURE, rect)
+        note(KIND_TEXTURE, rect)
         stack {
             renderParam.pose().scale(ctx.scale.toFloat(),ctx.scale.toFloat(),1f)
             val rect = rect.div(ctx.scale).toInt().ifEmpty { return }
@@ -1017,7 +968,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         // Item rendering goes through the item renderer and its own depth state, so it is a barrier:
         // the list is replayed, then the item is drawn where it was declared.
         barrier(renderParam)
-        note(renderParam, KIND_TEXTURE, rect)
+        note(KIND_TEXTURE, rect)
         val item = BuiltInRegistries.ITEM.getOptional(ResourceLocation.tryParse(item))
         if(!item.isPresent) blitTexture(ImageHolder(ImageSource.Resource("missing"), 16.px, 16.px),rect,Rect(0.px,0.px,16.px,16.px),Color.WHITE)
         else stack {
@@ -1154,7 +1105,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
 
     context(ctx: DslScaleContext,renderParam: GuiGraphics)
     override fun renderDefaultBackground(rect: Rect) {
-        note(renderParam, KIND_TEXTURE, rect)
+        note(KIND_TEXTURE, rect)
         ImageStrategy.repeat(scale = ctx.scale).render(
             rect,
             ImageHolder(ImageSource.Resource(Screen.BACKGROUND_LOCATION.toString()), 32.px, 32.px),
@@ -1182,14 +1133,9 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
             val top = y.pixelsOrWarn<Float> { return }
             val type = glyph.renderType(Font.DisplayMode.NORMAL)
             val matrix = renderParam.pose().last().pose()
-            if(reorder) {
-                // The glyph's own vertex order is kept, but the consumer records instead of drawing:
-                // the matrix is applied on the way in, so the entry holds the final screen vertices.
-                record(KIND_TEXT, text = type) { vc ->
-                    renderGlyph(char,glyph,left,top,matrix,vc,color,LightTexture.FULL_BRIGHT)
-                }
-            } else {
-                renderGlyph(char,glyph,left,top,matrix,renderParam.bufferSource.getBuffer(type),color,LightTexture.FULL_BRIGHT)
+            // Bake the matrix once; both replay modes consume these exact vertices.
+            record(KIND_TEXT, text = type) { vc ->
+                renderGlyph(char,glyph,left,top,matrix,vc,color,LightTexture.FULL_BRIGHT)
             }
             if(boldOffset != 0.px) renderCharOnly(char,glyph,x + boldOffset,y,color,0.px)
         }
@@ -1232,7 +1178,6 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
 
         context(renderParam: GuiGraphics)
         override fun renderChar(char: DslRenderableChar, x: Measure, y: Measure, effectLeft: Measure, effectRight: Measure) {
-            note(renderParam, KIND_TEXT)
             if(orderStats) {
                 // One glyph is one quad; its box is the advance the layout already knows about.
                 val left = x.pixelsOrElse<Float> { 0f }

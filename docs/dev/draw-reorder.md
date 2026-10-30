@@ -1,107 +1,91 @@
-# Draw reordering
+# Draw ordering
 
-**This is the default path.** `-Dkotlinmcui.order.reorder=false` turns it off for diagnostics - the
-immediate path keeps drawing one call at a time, but with the framework's `flush()` gone it no longer
-matches the order contract, so its picture is not trustworthy. The reorder path records a frame's draws
-instead of submitting them, and replays
-them in an order that groups equal render types while keeping every overlapping pair in declared
-order. `-Dkotlinmcui.order.assert=false` turns off the check described below; it is only useful to
-prove that the check fires. Nothing changes when the switch is absent.
+The renderer always records screen-space vertices. `-Dkotlinmcui.order.reorder=false` preserves the
+exact declaration order and merges only adjacent equal type keys. Both modes use the same recording,
+clip/native boundaries and replay code; there is no alternate immediate font or texture path.
 
-## Why the order is not free
+## Contract and batches
 
-`DslScope.render()` draws `children.asReversed()`, so an earlier declaration is painted on top. A
-draw may therefore only move across draws it cannot touch. Two draws whose vertex bounds do not
-intersect share no pixel, so swapping them cannot change the picture; two that overlap are pinned.
+`DslScope.render()` visits children last-to-first: the first declared child is painted on top.
+Ordinary alpha blending therefore requires every overlapping pair to keep its declaration order.
+Disjoint vertex bounds may exchange places. These bounds are conservative for the triangle geometry
+currently emitted; effects which read other framebuffer pixels need additional dependencies.
 
-The bounds are the ones the recorded vertices span, which is exact for the triangles this backend
-emits (a triangle paints only inside its vertices' box).
+A batch key is a fill pipeline, a resource texture, or a glyph `RenderType`. These pipelines have fixed
+blend/depth/cull behavior. Changing that behavior requires extending the key or adding a barrier.
+Vertices, bounds, keys and sort scratch are pooled. Transforms are baked into vertices at recording time.
+Text is replayed through its native glyph render type; fills and textures use explicit shaders.
+Before binding a resource texture, resolve its registered object after loading. Minecraft's first
+lookup of a missing resource can register a replacement but return the unloaded original; a second
+lookup retrieves the registered replacement. IDs are not cached across native/reload boundaries.
+Both replays run on the render thread without intervening resource updates.
 
-## Display list
+## Ordering cost
 
-One draw is one entry: kind (`fill` / `texture` / `text`), a type key, the vertex range it owns, and
-its box. Vertices live in parallel `FloatArray`/`IntArray` pools (`vx vy vz vColor vu vv vLightU
-vLightV`), so recording a vertex is a handful of stores and no object. Entries, the sort's scratch
-arrays and the type table are pooled and only grow when a frame needs more room than any frame before
-it; a frame of the same size allocates nothing.
+The greedy sorter picks the earliest eligible draw of the current type, otherwise the earliest
+eligible draw of any type. Each blocked draw watches its earliest undrawn overlapping predecessor;
+reverse waiting lists revisit only draws released by the selected predecessor. Searches resume after
+that predecessor. Global and per-type ready bitsets preserve the exact stable choice without scanning
+all draws for every selection. Conservative bounds over 32 consecutive draws skip disjoint ranges;
+a NaN bound disables pruning for its block. Single-type windows and windows sharing a nonempty
+intersection already have identity order and bypass dependency scheduling.
 
-A type key is what a batch is: equal keys may share one submit. Fill is one key, a texture is one key
-per `ResourceLocation`, text is one key per glyph `RenderType`. Keys are assigned per frame by first
-appearance (`typeKeyOf`) and survive the barriers below, so the alternation count holds across a
-whole frame.
+Worst-case overlap search is still quadratic within a contiguous window. By default lists of at most
+512 draws use one window; larger lists use windows of 128 draws. Draws never cross window boundaries.
+This caps predecessor searches at O(n * 128) for large lists while preserving small-page batching.
+Equal types can still share a batch across a window boundary. A window is a CPU ordering restriction, not a GPU submit or a visual layer.
+Ready storage uses O(t * ceil(w / 64)) words for t frame type keys and window width w;
+clearing it costs that amount per window. Current pages use few type keys. A large number of
+distinct textures needs separate profiling, especially with the global diagnostic override.
 
-Vertices are recorded **in screen space**: the draw's own `VertexConsumer.vertex(Matrix4f,...)` does
-the transformation, so the matrix is never stored with a draw and a replay cannot apply it twice.
+Diagnostic overrides:
 
-## Recording
+- `-Dkotlinmcui.order.window=0`: force one global window.
+- `-Dkotlinmcui.order.window=128`: always use windows of at most 128 draws.
+- `-Dkotlinmcui.order.reorder=false`: declaration order; ignores window selection.
+- `-Dkotlinmcui.order.assert=false`: disable the independent ordering assertion.
 
-- `renderQuad` / `fillRect` / `renderDefaultBackground` / `renderButton` / `renderContainer` /
-  `renderSlot`: the colour path records six vertices (the two triangles `(lt,rt,lb)` and
-  `(rt,rb,lb)`), the textured path records the same split with uv.
-- The uniform-colour textured path records the four corners `(i,k) (i,l) (j,l) (j,k)` in
-  `GuiGraphics.innerBlit`'s order and replays them as `(0,1,2)` and `(2,3,0)`, which is the split
-  mc's own quad index buffer uses.
-- `renderTriangles` records its list verbatim.
-- Text: the glyph consumer is a recording `VertexConsumer`, so glyph quads take part in the sort.
+The assertion is on by default. It checks the output permutation and window membership first, then
+checks every inverted pair within each window. It independently rebuilds each draw's bounds once
+from the recorded vertices, then reuses those assertion bounds for pair checks. It does not reuse
+sort bounds or block pruning. Pairs which stayed in order need no overlap test.
 
-## Replay
+## Boundaries
 
-A run is a maximal group of one type key. It becomes one submit: the immediate paths write their own
-vertices and call `BufferUploader.drawWithShader`, text goes through
-`renderParam.bufferSource.getBuffer(glyphType)` and is submitted by the next run's flush (mc's buffer
-source submits the previous batch when the type changes). `count` therefore means "batches that went
-out" in both modes.
+Scissor entry/exit commits the list before raster state changes. Items, tooltips and invalid perspective
+projections commit prior draws before native/immediate work. The root drains foreign GUI work before
+its own drawing interval and drains its own buffers at frame end. The framework has no public `flush()`.
 
-Text cannot use the immediate path: its shader samples the lightmap and only the text render type
-sets that up. The immediate path is chosen for fills and textures because it is exactly the state the
-unbatched backend already uses there, which is what keeps the pixels identical - a custom
-POSITION_COLOR_TEX render type would also have to reproduce the cull and depth shards.
+## Pixel verification
 
-## Barriers
+Run a real page in one client session:
 
-A barrier replays the list, then lets the draw happen where it was declared:
+```sh
+JAVA_TOOL_OPTIONS="-Dkotlinmcui.preview=io.github.u2894638479.kotlinmcui.test.TestOrderPage -Dkotlinmcui.preview.capture=true -Dkotlinmcui.order.verify=true" ./gradlew runClient --offline --no-daemon
+```
 
-- `renderItem` and `renderTooltip`: the platform's own drawing, not vertices this backend could move.
-- Scissor entry and exit: clipping is raster state, so only draws inside one clip may reorder among
-  themselves.
-- A perspective projection that puts a corner at or behind the eye (`w <= 0`, or a non-finite
-  result): that corner has no screen position, so the draw cannot be given vertices a sorter could
-  place. It is drawn immediately after the list is replayed.
+At each nonempty display-list commit, the verifier flushes pending native drawing and copies the main
+render target's colour and depth. It replays the frozen list in declaration order, reads RGBA and depth,
+restores the starting buffers, then replays the selected optimized order and compares both buffers.
+The optimized result remains on screen. Native items/tooltips execute once between these comparisons;
+the verifier checks recorded work and its boundaries, not the native renderer's internals.
 
-The framework no longer has `flush()`: the interface states the order contract instead, and a backend
-is free to batch, defer or reorder as long as it renders the same pixels. This display list is mc's way
-of meeting that contract - it keeps the declared order for every pair whose pixels touch and reorders
-only what cannot be seen.
+A mismatch throws, prints differing colour/depth pixel counts and writes reference/reordered PNGs under
+`build/reports/draw-order/` in the client's working directory. `ORDERCHECK` reports completed frames,
+nonempty segments and compared pixels. Require nonzero segments when accepting a page.
 
-## Transform and perspective
+This avoids comparing different animation times, layout evaluations or font atlas allocations.
+Verification requires reordering enabled and targets the standard main render target. Readbacks stall
+the GPU: do not use a verification run to measure performance. If adding an effect, test its actual
+rasterized extent rather than assuming the component layout rectangle bounds it.
 
-`vertex(Matrix4f,...)` multiplies the four-vector and drops `w`; `withTransform` keeps a
-non-affine transform out of the pose and `renderQuad` projects the corners itself, writing them with
-the identity matrix. Both cases therefore end in the same place: the recorded vertices are the bytes
-the platform would have written. A perspective does not apply to text (`glyph.render` gets the pose's
-own matrix), so recorded text matches what is drawn, but text does not follow a perspective - that
-predates this switch.
+## Tests
 
-## Assert
+`./gradlew test --offline` checks seeded streams against an independent integer alpha compositor,
+compares complete permutations with the frozen predecessor-count scheduler, and covers bitset/block/
+window boundaries, NaN pruning and pooled scratch reuse. Inverting overlapping translucent sheets
+is a required negative control.
 
-With the switch on, the sorter's output is checked after sorting: for every declared pair that
-overlaps, the replay position of the first must be smaller. A violation throws
-`IllegalStateException` naming both draws' types and rectangles. Logging alone would let a wrong
-picture through.
-
-## Measurement
-
-`-Dkotlinmcui.flush.stats=true` prints `FLUSHFRAME count= alts= runs= order= scissors= us=
-frame_us=`. Under the switch `count` is the replayed batch count, `alts` the type changes of the
-submitted sequence, and `us` the time spent in the replay (flush plus draw) rather than in
-`GuiGraphics.flush()` alone.
-
-## Verifying a picture against a baseline
-
-Two runs of the *same* build do not produce identical pixels on every page: enchanted items render a
-time-based glint, and the font atlas packs glyphs in an order that varies with what the game drew
-before the page (the title screen's splash text). Text therefore gets different atlas coordinates per
-launch, which flips antialiased edge texels. Compare the draw stream (type, vertex count, positions,
-colours, light) when a text- or glint-heavy page has to be compared, or compare pages whose glyphs
-are already baked. `ImageChops.difference(...).getbbox()` ignores an RGBA difference whose alpha is
-zero and reports "identical" for pictures that differ; compare raw buffers.
+`./gradlew benchmarkDrawOrder --offline` compares the frozen and optimized schedulers in one warmed
+JVM on disjoint, overlapping and row/background streams. It measures sorting, not complete frames;
+batch counts accompany medians and p95. The reference exists only in test sources.

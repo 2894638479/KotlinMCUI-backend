@@ -82,6 +82,7 @@ dependencies {
     modImplementation("net.fabricmc:fabric-loader:$loader_version")
     modImplementation("net.fabricmc:fabric-language-kotlin:$fabric_kotlin_version")
     modCompileOnly("com.terraformersmc:modmenu:$mod_menu_version")
+    testImplementation(kotlin("test"))
     modLocalRuntime("com.terraformersmc:modmenu:$mod_menu_version")
     // Fabric API is a required dependency (its resource loader is what puts the mod
     // resources - the core jar's language files - into the game), so the development client
@@ -123,6 +124,18 @@ kotlin {
     compilerOptions {
         jvmTarget.set(JvmTarget.valueOf("JVM_$java_version"))
     }
+}
+
+tasks.test {
+    useJUnitPlatform()
+}
+
+tasks.register<JavaExec>("benchmarkDrawOrder") {
+    group = "verification"
+    description = "Compares reference and optimized ordering on disjoint, overlapping and row stress streams."
+    classpath = sourceSets["test"].runtimeClasspath
+    mainClass = "io.github.u2894638479.kotlinmcuibackend.DrawOrderBenchmark"
+    javaLauncher = javaToolchains.launcherFor { languageVersion = JavaLanguageVersion.of(toolkit_version) }
 }
 
 java {

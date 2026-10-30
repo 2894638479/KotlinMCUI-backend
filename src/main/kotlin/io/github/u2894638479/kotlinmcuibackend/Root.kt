@@ -64,6 +64,8 @@ internal object Root {
         // that state is not ready yet: drawing now submits against a pose the game has not set up,
         // and (on backends that compile pipelines eagerly) can poison their cache.
         if (mc.overlay != null) return
+        // Drain foreign GUI work before recording this root.
+        renderParam.flush()
         val started = System.nanoTime()
         Renderer.beginFrameTrace()
         context(Renderer, renderParam, Input.mouse) {
