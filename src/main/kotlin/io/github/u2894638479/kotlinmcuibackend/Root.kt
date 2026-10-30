@@ -64,34 +64,39 @@ internal object Root {
         // that state is not ready yet: drawing now submits against a pose the game has not set up,
         // and (on backends that compile pipelines eagerly) can poison their cache.
         if (mc.overlay != null) return
-        // Drain foreign GUI work before recording this root.
+        // Drain the game's work before the root's measurement and drawing interval.
         renderParam.flush()
         val started = System.nanoTime()
+        RenderMetrics.beginFrame()
         Renderer.beginFrameTrace()
-        context(Renderer, renderParam, Input.mouse) {
-            root.rect.apply {
-                left = 0.px
-                top = 0.px
-                right = mc.window.screenWidth.px
-                bottom = mc.window.screenHeight.px
+        try {
+            context(Renderer, renderParam, Input.mouse) {
+                root.rect.apply {
+                    left = 0.px
+                    top = 0.px
+                    right = mc.window.screenWidth.px
+                    bottom = mc.window.screenHeight.px
+                }
+                root.component.render()
             }
-            root.component.render()
-        }
-        // The display list is per frame: whatever no decorator forced out is replayed here, and only
-        // then is the frame's batch count final.
-        Renderer.endFrame(renderParam)
-        if(Renderer.tracingFlushes) {
-            val count = Renderer.takeFrameFlushes()
-            val alts = Renderer.takeFrameAlternations()
-            val order = Renderer.takeFrameOrderSwitches()
-            val runs = Renderer.tracedRuns
-            val scissors = Renderer.takeFrameScissorSubmits()
-            val nanos = Renderer.takeFrameFlushNanos()
-            val frame = System.nanoTime() - started
-            println(
-                "FLUSHFRAME count=$count alts=$alts runs=$runs order=$order " +
-                    "scissors=$scissors us=${nanos / 1000} frame_us=${frame / 1000}"
-            )
+            // The display list is per frame: whatever no decorator forced out is replayed here, and only
+            // then is the frame's batch count final.
+            Renderer.endFrame(renderParam)
+            if(Renderer.tracingFlushes) {
+                val count = Renderer.takeFrameFlushes()
+                val alts = Renderer.takeFrameAlternations()
+                val order = Renderer.takeFrameOrderSwitches()
+                val runs = Renderer.tracedRuns
+                val scissors = Renderer.takeFrameScissorSubmits()
+                val nanos = Renderer.takeFrameFlushNanos()
+                val frame = System.nanoTime() - started
+                println(
+                    "FLUSHFRAME count=$count alts=$alts runs=$runs order=$order " +
+                        "scissors=$scissors us=${nanos / 1000} frame_us=${frame / 1000}"
+                )
+            }
+        } finally {
+            RenderMetrics.endFrame(root,started,Renderer.orderMode,Renderer.verifyingOrder)
         }
     }
 }

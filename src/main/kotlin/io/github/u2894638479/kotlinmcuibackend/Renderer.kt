@@ -418,6 +418,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         }
         val key = typeKeyOf(openKind,openTexture,openText)
         val i = drawCount++
+        if(RenderMetrics.enabled) RenderMetrics.draws++
         drawKind[i] = openKind
         drawType[i] = key
         drawFirst[i] = openFirst
@@ -507,9 +508,12 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
      */
     private fun sortDraws() {
         val n = drawCount
+        val started = if(RenderMetrics.enabled) System.nanoTime() else 0L
         val window = configuredWindow ?: if(n <= 512) 0 else 128
         val size = if(window == 0) n else window
         orderIdx = drawOrder.sort(n,drawType,drawLeft,drawTop,drawRight,drawBottom,reorder,window)
+        val sortedAt = if(RenderMetrics.enabled) System.nanoTime() else 0L
+        if(RenderMetrics.enabled) RenderMetrics.sortNanos += sortedAt-started
         // Recompute coverage from vertices independently of the sorter's cached boxes.
         if(assertOrder) {
             rebuildCheckBounds(n)
@@ -533,6 +537,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
                 first = end
             }
         }
+        if(RenderMetrics.enabled) RenderMetrics.assertNanos += System.nanoTime()-sortedAt
     }
 
     private fun describe(index: Int) = "${when(drawKind[index]) {
@@ -552,6 +557,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     private fun commit(renderParam: GuiGraphics) {
         if(drawCount == 0) return
         sortDraws()
+        if(RenderMetrics.enabled) RenderMetrics.vertices += vertexCount
         val sorted = orderIdx
         val check = verifier
         if(check == null) replay(renderParam,true)
@@ -571,6 +577,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     }
 
     private fun replay(renderParam: GuiGraphics, measured: Boolean) {
+        val started = if(RenderMetrics.enabled) System.nanoTime() else 0L
         var i = 0
         while(i < drawCount) {
             val key = drawType[orderIdx[i]]
@@ -588,10 +595,12 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
             if(measured) {
                 if(flushStats) flushNanos += System.nanoTime() - start
                 flushCount++
+                if(RenderMetrics.enabled) RenderMetrics.batches++
             }
             i = j
         }
         renderParam.flush()
+        if(measured && RenderMetrics.enabled) RenderMetrics.replayNanos += System.nanoTime()-started
     }
 
     /** One batch: [from],[to) is a maximal run of one type key in [orderIdx]. */

@@ -1,6 +1,6 @@
 # Draw ordering
 
-The renderer always records screen-space vertices. `-Dkotlinmcui.order.reorder=false` preserves the
+Ordinary draws record screen-space vertices; invalid projections use the fallback described below. `-Dkotlinmcui.order.reorder=false` preserves the
 exact declaration order and merges only adjacent equal type keys. Both modes use the same recording,
 clip/native boundaries and replay code; there is no alternate immediate font or texture path.
 
@@ -89,3 +89,39 @@ is a required negative control.
 `./gradlew benchmarkDrawOrder --offline` compares the frozen and optimized schedulers in one warmed
 JVM on disjoint, overlapping and row/background streams. It measures sorting, not complete frames;
 batch counts accompany medians and p95. The reference exists only in test sources.
+
+## Performance diagnostics
+
+`-Dkotlinmcui.render.stats=true` enables `RENDERFRAME`: recorded draws/vertices, replay batches,
+indexed GL calls, sort/assert/replay CPU microseconds and total root CPU microseconds. It also logs
+actual framebuffer/layout sizes and GUI scale; verify these rather than trusting launch arguments.
+`RENDERDEVICE` identifies the active OpenGL renderer. `RENDERGPU` reports asynchronous elapsed queries
+keyed by CPU frame number. Unsupported, busy or unavailable queries omit samples instead of waiting.
+Match samples by frame, discard warmup and report both sample counts and repeated-run variation.
+
+Root CPU includes DSL building, measurement/layout, recording, native drawing, ordering and submission.
+`frontend_us` reads the existing build/layout timers of mounted screens built during this root frame,
+after closing the measured CPU/GPU intervals. It includes backend font measurements made while
+building. Remaining CPU includes framework render traversal and cleanup, so neither this remainder nor
+screen `backendRenderTimeMs` is a module-exclusive backend measurement. Screen timing also ends before
+root-level deferred replay.
+
+GPU elapsed covers the root command interval, including native work; it is not the entire game's GPU
+time or shader busy time. CPU and GPU overlap and must not be added. The optional draw mixin counts
+`GlStateManager._drawElements`; direct draws from third-party code are outside its coverage. The mixin
+is not loaded without render stats. Legacy `flush.stats` and `order.stats` remain coarse diagnostic
+traces; their kind-only estimates and batch counts do not replace GL/GPU measurements.
+
+`TestRenderLoadPage` is a dense synthetic stream. `TestRenderScenesPage` covers navigation, settings,
+text, sparse native items, nested clips, a multi-texture gallery, a moving lazy list and colour editors.
+It gives each page 650 frames: 200 warmup, 400 samples, then optional capture at 620. Set preview capture
+false; `BENCHDONE` marks the end. `kotlinmcui.bench.reverse=true` reverses pages, `bench.scene` pins an
+enum case, and `bench.frames=40` shortens a separate pixel check (all keys use the `kotlinmcui.` prefix).
+Use `kotlinmcui.bench.capture=true` for screenshots outside sampling.
+
+Profiling must disable both pixel readback and the independent assertion. Repeated 960x640 runs on a
+Ryzen 7 5800H / RTX 3060 Laptop show the moving list benefits from global ordering: about 15-16% less
+root CPU, 9% less GPU elapsed and median GL calls 32 to 11. Six other pages have the same adaptive/global
+call counts; settings use 11 versus 5 with lower global CPU but slightly higher GPU time. These English,
+small-texture scenes do not calibrate worst-case behaviour. The 512/128 and assertion defaults remain
+unchanged; backend performance work is deferred while the core rendering boundary is reviewed.
