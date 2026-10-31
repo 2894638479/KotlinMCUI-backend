@@ -941,13 +941,17 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         val width = image.width.raw.toFloat()
         val height = image.height.raw.toFloat()
         if(!(width > 0f) || !(height > 0f)) return
-        val target = rect.toInt().ifEmpty { return }
-        blitTexture(
-            texture,target.left,target.top,target.right,target.bottom,
-            (uv.left / image.width).toFloat(),(uv.right / image.width).toFloat(),
-            (uv.top / image.height).toFloat(),(uv.bottom / image.height).toFloat(),
-            color
-        )
+        rect.withIntEdges { left, top, right, bottom ->
+            val width = right - left
+            val height = bottom - top
+            if(width <= 0 || height <= 0) return
+            blitTexture(
+                texture,left,top,right,bottom,
+                (uv.left / image.width).toFloat(),(uv.right / image.width).toFloat(),
+                (uv.top / image.height).toFloat(),(uv.bottom / image.height).toFloat(),
+                color
+            )
+        }
     }
 
     /**
@@ -994,8 +998,12 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         note(KIND_TEXTURE, rect)
         stack {
             renderParam.pose().scale(ctx.scale.toFloat(),ctx.scale.toFloat(),1f)
-            val rect = rect.div(ctx.scale).toInt().ifEmpty { return }
-            TooltipRenderUtil.renderTooltipBackground(renderParam,rect.left,rect.top,rect.width,rect.height,0)
+            rect.div(ctx.scale).withIntEdges { left, top, right, bottom ->
+                val width = right - left
+                val height = bottom - top
+                if(width <= 0 || height <= 0) return
+                TooltipRenderUtil.renderTooltipBackground(renderParam,left,top,width,height,0)
+            }
         }
     }
 
@@ -1014,12 +1022,16 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
                 if(damage != null) it.damageValue = (damage * it.maxDamage).roundToInt()
                 if(enchanted) it.enchant(Enchantments.SHARPNESS,1)
             }
-            val rect = rect.toDouble().ifEmpty { return@stack }
-            renderParam.pose().translate(rect.left,rect.top,0.0)
-            renderParam.pose().scale((rect.width / 16.0).toFloat(),(rect.height / 16.0).toFloat(),1f)
-            renderParam.renderItem(itemStack, 0, 0)
-            renderParam.renderItemDecorations(Minecraft.getInstance().font,itemStack,0,0)
-            RenderSystem.enableDepthTest()
+            rect.withDoubleEdges { left, top, right, bottom ->
+                val width = right - left
+                val height = bottom - top
+                if(width <= 0.0 || height <= 0.0) return@stack
+                renderParam.pose().translate(left,top,0.0)
+                renderParam.pose().scale((width / 16.0).toFloat(),(height / 16.0).toFloat(),1f)
+                renderParam.renderItem(itemStack, 0, 0)
+                renderParam.renderItemDecorations(Minecraft.getInstance().font,itemStack,0,0)
+                RenderSystem.enableDepthTest()
+            }
         }
     }
 
@@ -1027,14 +1039,14 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     override fun withScissor(rect: Rect, block: () -> Unit) {
         // A scope change cannot be deferred: queued draws must be out before the scissors move.
         forceSubmit(renderParam)
-        (rect / guiScale).toInt().run {
+        (rect / guiScale).withIntEdges { left, top, right, bottom ->
             renderParam.enableScissor(left,top,right,bottom)
-        }
-        try {
-            block()
-        } finally {
-            forceSubmit(renderParam)
-            renderParam.disableScissor()
+            try {
+                block()
+            } finally {
+                forceSubmit(renderParam)
+                renderParam.disableScissor()
+            }
         }
     }
 

@@ -33,6 +33,24 @@ failed image never turns a textured call into a colour-only one.
 size. `PrimitiveInput` owns the structure, numeric and texture-resolution checks. Neither allocates
 per call, and both are used directly by `Renderer` and by the JVM tests.
 
+## Numeric conversion
+
+Numeric rectangle conversion belongs to this backend, not to core geometry. `RectEdges` reads the
+four `Measure` edges once and delivers them to local consumers, so a caller may rewrite a `MutRect`
+without changing values already captured for a draw.
+
+- Integer consumers truncate each finite edge toward zero, including negative fractions. The item
+  path keeps `Double` edges unchanged, so fractional item placement is not rounded.
+- If any edge is unmeasured (`Measure.AUTO`, `Measure.AUTO_MIN`) or otherwise NaN, all four
+  converted edges are zero. The blit, tooltip and item paths treat that as an empty rectangle and
+  skip their draw; the scissor path still enables a zero scissor, runs and force-submits its block,
+  and restores state in `finally`.
+- Empty and reversed edges are passed through for the caller to reject; they are not sorted,
+  clamped or otherwise repaired. Legacy Kotlin `Double`-to-`Int` saturation and infinity handling
+  are preserved rather than replaced by a new validation rule.
+- The finite-validation contract of the primitive draw overloads is unchanged; this conversion is
+  used only by the platform-consuming legacy paths above.
+
 ## Resource states
 
 A textured call resolves the image after its numeric input passed:
