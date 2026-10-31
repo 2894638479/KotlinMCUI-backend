@@ -3,6 +3,7 @@ package io.github.u2894638479.kotlinmcuibackend.mixin;
 import com.mojang.blaze3d.platform.Window;
 import io.github.u2894638479.kotlinmcuibackend.GradientPipeline;
 import io.github.u2894638479.kotlinmcuibackend.Input;
+import io.github.u2894638479.kotlinmcuibackend.PreciseClip;
 import io.github.u2894638479.kotlinmcuibackend.Root;
 import io.github.u2894638479.kotlinmcuibackend.Utils;
 import io.github.u2894638479.kotlinmcui.backend.DslPreview;
@@ -27,6 +28,8 @@ public class MinecraftMixin {
         // Minecraft.close() destroys the window and its GL context; delete our program, VAO and
         // buffer first, on the render thread, so a context teardown cannot strand these names.
         GradientPipeline.INSTANCE.close();
+        // The precise-clip target and its two programs belong to the same context.
+        PreciseClip.INSTANCE.close();
     }
 
     @Inject(method = "<init>", at = @At("RETURN"))

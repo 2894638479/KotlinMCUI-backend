@@ -1,5 +1,7 @@
 package io.github.u2894638479.kotlinmcuibackend
 
+import com.mojang.blaze3d.platform.GlStateManager
+import com.mojang.blaze3d.systems.RenderSystem
 import io.github.u2894638479.kotlinmcui.math.Color
 import io.github.u2894638479.kotlinmcui.math.ColorArray
 import io.github.u2894638479.kotlinmcui.math.MeasureArray
@@ -20,6 +22,7 @@ import org.lwjgl.opengl.GL30
 import org.lwjgl.system.MemoryStack
 import org.lwjgl.system.MemoryUtil
 import java.nio.ByteBuffer
+import java.nio.FloatBuffer
 import kotlin.math.abs
 import kotlin.math.floor
 import kotlin.math.roundToInt
@@ -27,7 +30,9 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
+import kotlin.test.assertSame
 import kotlin.test.assertTrue
 
 /**
@@ -686,7 +691,568 @@ class GradientGpuTest {
         assertBytes(gpu.pixel(pixels,40,40),intArrayOf(64,0,0,128),"modulated red bytes",2)
     }
 
+    @Test
+    fun `precise clip target is complete and matches the destination depth format`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,0.7f)
+        val source = gpu.sceneInfo()
+        val quad = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(64f,64f,0.5f)))
+        var targetDepth = 0
+        var targetColor = 0
+        var complete = 0
+        runClipped(quad, {}) {
+            val target = assertNotNull(
+                PreciseClip.activeTarget,
+                "a rotated scope needs a stencil target: ${PreciseClip.lastFailure}"
+            )
+            targetDepth = target.resolvedDepthInternal
+            targetColor = target.colorInternal
+            complete = GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER)
+            gpu.drawNativeQuad(0f,0f,128f,128f,f(255,0,0,255),writeDepth = true)
+        }
+        assertEquals(GL30.GL_FRAMEBUFFER_COMPLETE,complete,"the owned stencil target must be complete")
+        assertEquals(source.colorInternal,targetColor,"the colour format must match the destination")
+        assertTrue(targetDepth != 0,"the target must have a depth image")
+        assertNull(PreciseClip.lastFailure)
+        assertEquals(0,PreciseClip.depth)
+        gpu.finish()
+        val pixels = gpu.readSceneColor()
+        val depth = gpu.readSceneDepth()
+        assertBytes(gpu.pixel(pixels,64,64),intArrayOf(255,0,0,255),"inside the clip",2)
+        assertBytes(gpu.pixel(pixels,4,4),intArrayOf(0,0,0,0),"outside the clip",0)
+        assertEquals(0.7f,depthAt(gpu,depth,4,4),1e-3f,"outside depth must be preserved")
+        assertEquals(0.5f,depthAt(gpu,depth,64,64),1e-3f,"inside depth must be written")
+        println(
+            "CLIP FORMATS source_color=0x${Integer.toHexString(source.colorInternal)} " +
+                "source_depth=0x${Integer.toHexString(source.depthInternal)} " +
+                "target_depth=0x${Integer.toHexString(targetDepth)}"
+        )
+    }
+
+    @Test
+    fun `rotated clip is the diamond not its bounding box`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,1f)
+        val red = f(255,0,0,255)
+        val diamond = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(60f,60f,Math.PI.toFloat() / 4f)))
+        runClipped(diamond,{}) { gpu.drawNativeQuad(0f,0f,128f,128f,red) }
+        gpu.finish()
+        var pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,60,60),intArrayOf(255,0,0,255),"diamond centre",2)
+        assertBytes(gpu.pixel(pixels,40,40),intArrayOf(255,0,0,255),"inside the diamond",2)
+        assertBytes(gpu.pixel(pixels,30,30),intArrayOf(0,0,0,0),"inside the bbox but outside the diamond",0)
+        assertBytes(gpu.pixel(pixels,4,4),intArrayOf(0,0,0,0),"bbox corner",0)
+
+        // Negative control: the same quad clipped by its integer bounding box would paint (4,4).
+        gpu.clearScene(transparent,1f)
+        GL11.glEnable(GL11.GL_SCISSOR_TEST)
+        GL11.glScissor(3,128 - 117,114,114)
+        try {
+            gpu.drawNativeQuad(0f,0f,128f,128f,red)
+        } finally {
+            GL11.glDisable(GL11.GL_SCISSOR_TEST)
+        }
+        gpu.resetManagedState()
+        gpu.finish()
+        pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,4,4),intArrayOf(255,0,0,255),"a bbox clip is observably wrong here",2)
+        assertBytes(gpu.pixel(pixels,30,30),intArrayOf(255,0,0,255),"the bbox control also passes 30,30",2)
+    }
+
+    @Test
+    fun `projective clip is the projected quad not its bounding box`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,1f)
+        val projection = ProjectiveTransform(1f,0f,0f, 0f,1f,0f, 0.002f,0f,1f)
+        val quad = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,Matrix4f(),projection))
+        runClipped(quad,{}) { gpu.drawNativeQuad(0f,0f,128f,128f,f(0,255,0,255)) }
+        gpu.finish()
+        val pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,50,50),intArrayOf(0,255,0,255),"inside the projected quad",2)
+        // The projected quad's own bounding box has a corner above its slanted top edge.
+        val bounds = FloatArray(4).also { quad.bounds(it) }
+        val x = (bounds[0] + 1f).toInt()
+        val y = (bounds[1] + 1f).toInt()
+        assertBytes(gpu.pixel(pixels,x,y),intArrayOf(0,0,0,0),"inside the projected bbox but outside the quad",0)
+        assertBytes(gpu.pixel(pixels,4,4),intArrayOf(0,0,0,0),"outside",0)
+    }
+
+    @Test
+    fun `nested clips intersect and a child transform cannot move the frozen clip`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,1f)
+        val outer = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(64f,64f,0.6f)))
+        val inner = assertNotNull(gpu.clipQuad(40f,40f,88f,88f))
+        var sharedTarget = 0
+        runClipped(outer,{}) {
+            val first = assertNotNull(PreciseClip.activeTarget)
+            sharedTarget = first.framebuffer
+            runClipped(inner,{}) {
+                assertEquals(sharedTarget,assertNotNull(PreciseClip.activeTarget).framebuffer,"nested scopes share one target")
+                // The draw is translated 20px to the right; the clip must stay where it was frozen.
+                gpu.drawNativeQuad(20f,0f,148f,128f,f(0,0,255,255))
+                gpu.drawNativeQuad(20f,0f,148f,128f,f(0,0,255,255),reverseWinding = true)
+            }
+        }
+        assertEquals(0,PreciseClip.depth)
+        assertNull(PreciseClip.lastFailure)
+        gpu.finish()
+        val pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,50,50),intArrayOf(0,0,255,255),"inside both clips",2)
+        assertBytes(gpu.pixel(pixels,86,86),intArrayOf(0,0,255,255),"inside both near the inner edge",2)
+        assertBytes(gpu.pixel(pixels,30,60),intArrayOf(0,0,0,0),"inside the outer but outside the inner",0)
+        assertBytes(gpu.pixel(pixels,90,60),intArrayOf(0,0,0,0),"outside the inner rect",0)
+        assertBytes(gpu.pixel(pixels,10,60),intArrayOf(0,0,0,0),"outside the translated draw and the clip",0)
+    }
+
+    @Test
+    fun `nested polygon target restores the outer scissor after normal and exceptional exits`() {
+        val gpu = harness()
+        val axis = assertNotNull(gpu.clipQuad(20f,20f,100f,100f))
+        val polygon = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(64f,64f,0.5f)))
+        val entryBox = intArrayOf(7,9,11,13)
+        val green = f(0,255,0,255)
+
+        for(throwFromChild in listOf(false,true)) {
+            gpu.resetManagedState()
+            gpu.clearScene(transparent,1f)
+            GL11.glScissor(entryBox[0],entryBox[1],entryBox[2],entryBox[3])
+            val childFailure = IllegalStateException("child clip failed")
+            val scenario = {
+                runClipped(axis,{}) {
+                    runClipped(polygon,{}) {
+                        gpu.drawNativeQuad(0f,0f,128f,128f,f(255,0,0,255))
+                        if(throwFromChild) throw childFailure
+                    }
+                }
+            }
+            if(throwFromChild) {
+                assertEquals(childFailure,assertFailsWith<IllegalStateException>(block = scenario))
+            } else {
+                scenario()
+            }
+
+            assertFalse(GL11.glIsEnabled(GL11.GL_SCISSOR_TEST),"scissor enable after throw=$throwFromChild")
+            val scissorBuffer = BufferUtils.createIntBuffer(4)
+            GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX,scissorBuffer)
+            assertTrue(entryBox.contentEquals(IntArray(4) { scissorBuffer.get(it) }),"scissor box after throw=$throwFromChild")
+            gpu.drawNativeQuad(0f,0f,128f,128f,green)
+            gpu.finish()
+            val pixels = gpu.readSceneColor()
+            assertBytes(gpu.pixel(pixels,4,4),intArrayOf(0,255,0,255),"following draw outside both clips, throw=$throwFromChild",2)
+            assertEquals(0,PreciseClip.depth)
+        }
+    }
+
+    @Test
+    fun `partial alpha backdrop is preserved outside and composited inside`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        val backdrop = clear(200,100,50,128)
+        gpu.clearScene(backdrop,1f)
+        val source = rgba(255,0,0,64)
+        val diamond = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(60f,60f,Math.PI.toFloat() / 4f)))
+        runClipped(diamond,{}) {
+            val mesh = GradientMesh()
+            PrimitiveEmit.quad(
+                mesh,gpu.identity,
+                floatArrayOf(0f,128f,0f,128f),
+                floatArrayOf(0f,0f,128f,128f),
+                ones,
+                color(source),color(source),color(source),color(source)
+            )
+            gpu.draw(mesh)
+        }
+        gpu.finish()
+        val pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,4,4),intArrayOf(100,50,25,128),"outside is the real backdrop",1)
+        val expected = GradientReference.over(
+            GradientReference.premultiply(source),
+            GradientReference.premultiply(rgba(200,100,50,128))
+        )
+        assertPixel(gpu.pixel(pixels,60,60),expected,"inside composited over the real backdrop",2)
+    }
+
+    @Test
+    fun `first clip mask and depth use restore caller bindings`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,1f)
+        gpu.bindScene()
+        PreciseClip.close()
+        val target = assertNotNull(ClipTarget.create(gpu.sceneInfo()),"the stencil target must exist")
+        val sentinelVao = GL30.glGenVertexArrays()
+        val sentinelBuffer = GL15.glGenBuffers()
+        val dummyProgram = gpu.dummyProgram()
+        val sentinelTexture = gpu.texture(1,arrayOf(intArrayOf(1,2,3,255)))
+        try {
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,target.framebuffer)
+            GL30.glBindVertexArray(sentinelVao)
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,sentinelBuffer)
+            GL20.glUseProgram(dummyProgram)
+            GlStateManager._activeTexture(GL13.GL_TEXTURE1)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,sentinelTexture)
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,sentinelTexture)
+            GlStateManager._activeTexture(GL13.GL_TEXTURE1)
+
+            val polygon = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(64f,64f,0.4f)))
+            ClipPipeline.drawMask(polygon,intArrayOf(0,0,gpu.width,gpu.height),gpu.height)
+            assertEquals(dummyProgram,GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM),"mask program")
+            assertEquals(sentinelVao,GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING),"mask vao")
+            assertEquals(sentinelBuffer,GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING),"mask buffer")
+            assertEquals(GL13.GL_TEXTURE1,GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE),"mask active unit")
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0)
+
+            // Do not sample the target's own depth attachment while drawing into it.
+            gpu.bindScene()
+            GlStateManager._activeTexture(GL13.GL_TEXTURE1)
+            ClipPipeline.drawDepth(target.depthTexture)
+            assertEquals(dummyProgram,GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM),"depth program")
+            assertEquals(sentinelVao,GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING),"depth vao")
+            assertEquals(sentinelBuffer,GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING),"depth buffer")
+            assertEquals(GL13.GL_TEXTURE1,GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE),"depth active unit")
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0)
+            assertEquals(sentinelTexture,GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D),"depth unit 0 texture")
+        } finally {
+            PreciseClip.close()
+            target.destroy()
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+            GL20.glUseProgram(0)
+            GL30.glBindVertexArray(0)
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,0)
+            GL30.glDeleteVertexArrays(sentinelVao)
+            GL15.glDeleteBuffers(sentinelBuffer)
+            GL20.glDeleteProgram(dummyProgram)
+            gpu.deleteTexture(sentinelTexture)
+            gpu.resetManagedState()
+        }
+    }
+
+    @Test
+    fun `clip target creation restores a bound renderbuffer`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,1f)
+        gpu.bindScene()
+        val sentinel = GL30.glGenRenderbuffers()
+        GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER,sentinel)
+        GL30.glRenderbufferStorage(GL30.GL_RENDERBUFFER,GL30.GL_STENCIL_INDEX8,8,8)
+        try {
+            val target = assertNotNull(ClipTarget.create(gpu.sceneInfo()))
+            try {
+                assertEquals(
+                    sentinel,GL11.glGetInteger(GL30.GL_RENDERBUFFER_BINDING),
+                    "creating the stencil attachment must not leave its renderbuffer bound"
+                )
+            } finally {
+                target.destroy()
+            }
+        } finally {
+            GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER,0)
+            GL30.glDeleteRenderbuffers(sentinel)
+        }
+    }
+
+    @Test
+    fun `a clip scope restores the complete raster and binding state`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        val readScene = gpu.auxScene(64)
+        gpu.bindScene()
+        gpu.clearScene(transparent,0.6f)
+        val sentinelVao = GL30.glGenVertexArrays()
+        val sentinelBuffer = GL15.glGenBuffers()
+        val dummyProgram = gpu.dummyProgram()
+        val sentinelTexture = gpu.texture(1,arrayOf(intArrayOf(9,8,7,255)))
+        val drawFbo = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING)
+        try {
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,readScene.framebuffer)
+            GlStateManager._viewport(2,3,120,110)
+            GlStateManager._disableScissorTest()
+            GlStateManager._scissorBox(5,6,7,8)
+            GlStateManager._enableDepthTest()
+            GlStateManager._depthFunc(GL11.GL_GEQUAL)
+            GlStateManager._depthMask(false)
+            GL11.glClearDepth(0.25)
+            GlStateManager._colorMask(false,true,false,true)
+            GlStateManager._enableCull()
+            GL11.glEnable(GL11.GL_STENCIL_TEST)
+            GL20.glStencilFuncSeparate(GL11.GL_FRONT,GL11.GL_GEQUAL,3,0x7F)
+            GL20.glStencilFuncSeparate(GL11.GL_BACK,GL11.GL_LEQUAL,4,0x3F)
+            GL20.glStencilOpSeparate(GL11.GL_FRONT,GL11.GL_INCR,GL11.GL_DECR,GL11.GL_INVERT)
+            GL20.glStencilOpSeparate(GL11.GL_BACK,GL14.GL_INCR_WRAP,GL14.GL_DECR_WRAP,GL11.GL_ZERO)
+            GL20.glStencilMaskSeparate(GL11.GL_FRONT,0x1F)
+            GL20.glStencilMaskSeparate(GL11.GL_BACK,0x2F)
+            GL11.glClearStencil(7)
+            GL30.glBindVertexArray(sentinelVao)
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,sentinelBuffer)
+            GL20.glUseProgram(dummyProgram)
+            GlStateManager._activeTexture(GL13.GL_TEXTURE1)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,sentinelTexture)
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,sentinelTexture)
+            GlStateManager._activeTexture(GL13.GL_TEXTURE1)
+
+            val diamond = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(64f,64f,0.5f)))
+            runClipped(diamond,{}) { }
+
+            assertEquals(dummyProgram,GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM),"program")
+            assertEquals(sentinelVao,GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING),"vao")
+            assertEquals(sentinelBuffer,GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING),"array buffer")
+            assertEquals(sentinelBuffer,GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING),"array buffer")
+            assertEquals(GL13.GL_TEXTURE1,GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE),"active texture")
+            GlStateManager._activeTexture(GL13.GL_TEXTURE0)
+            assertEquals(sentinelTexture,GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D),"texture unit 0")
+            assertTrue(GL11.glIsEnabled(GL11.GL_STENCIL_TEST),"stencil test")
+            assertEquals(GL11.GL_GEQUAL,GL11.glGetInteger(GL11.GL_STENCIL_FUNC),"front stencil func")
+            assertEquals(3,GL11.glGetInteger(GL11.GL_STENCIL_REF),"front stencil ref")
+            assertEquals(0x7F,GL11.glGetInteger(GL11.GL_STENCIL_VALUE_MASK),"front stencil value mask")
+            assertEquals(GL11.GL_LEQUAL,GL11.glGetInteger(GL20.GL_STENCIL_BACK_FUNC),"back stencil func")
+            assertEquals(4,GL11.glGetInteger(GL20.GL_STENCIL_BACK_REF),"back stencil ref")
+            assertEquals(0x3F,GL11.glGetInteger(GL20.GL_STENCIL_BACK_VALUE_MASK),"back stencil value mask")
+            assertEquals(GL11.GL_INCR,GL11.glGetInteger(GL11.GL_STENCIL_FAIL),"front fail op")
+            assertEquals(GL11.GL_DECR,GL11.glGetInteger(GL11.GL_STENCIL_PASS_DEPTH_FAIL),"front depth fail op")
+            assertEquals(GL11.GL_INVERT,GL11.glGetInteger(GL11.GL_STENCIL_PASS_DEPTH_PASS),"front pass op")
+            assertEquals(GL14.GL_INCR_WRAP,GL11.glGetInteger(GL20.GL_STENCIL_BACK_FAIL),"back fail op")
+            assertEquals(GL14.GL_DECR_WRAP,GL11.glGetInteger(GL20.GL_STENCIL_BACK_PASS_DEPTH_FAIL),"back depth fail op")
+            assertEquals(GL11.GL_ZERO,GL11.glGetInteger(GL20.GL_STENCIL_BACK_PASS_DEPTH_PASS),"back pass op")
+            assertEquals(0x1F,GL11.glGetInteger(GL11.GL_STENCIL_WRITEMASK),"front write mask")
+            assertEquals(0x2F,GL11.glGetInteger(GL20.GL_STENCIL_BACK_WRITEMASK),"back write mask")
+            assertEquals(7,GL11.glGetInteger(GL11.GL_STENCIL_CLEAR_VALUE),"stencil clear")
+            assertTrue(GL11.glIsEnabled(GL11.GL_DEPTH_TEST),"depth test")
+            assertEquals(GL11.GL_GEQUAL,GL11.glGetInteger(GL11.GL_DEPTH_FUNC),"depth func")
+            assertFalse(GL11.glGetBoolean(GL11.GL_DEPTH_WRITEMASK),"depth mask")
+            assertEquals(0.25,GL11.glGetDouble(GL11.GL_DEPTH_CLEAR_VALUE),1e-9,"depth clear")
+            assertFalse(GL11.glGetBoolean(GL11.GL_COLOR_WRITEMASK),"red color mask")
+            assertTrue(GL11.glIsEnabled(GL11.GL_CULL_FACE),"cull")
+            assertFalse(GL11.glIsEnabled(GL11.GL_SCISSOR_TEST),"scissor test")
+            val intBuffer = BufferUtils.createIntBuffer(4)
+            val box = IntArray(4)
+            GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX,intBuffer)
+            intBuffer.get(box)
+            assertTrue(box.contentEquals(intArrayOf(5,6,7,8)),"disabled scissor box: ${box.toList()}")
+            intBuffer.clear()
+            val viewport = IntArray(4)
+            GL11.glGetIntegerv(GL11.GL_VIEWPORT,intBuffer)
+            intBuffer.get(viewport)
+            assertTrue(viewport.contentEquals(intArrayOf(2,3,120,110)),"viewport: ${viewport.toList()}")
+            assertEquals(drawFbo,GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING),"draw fbo")
+            assertEquals(readScene.framebuffer,GL11.glGetInteger(GL30.GL_READ_FRAMEBUFFER_BINDING),"read fbo")
+        } finally {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+            GL20.glUseProgram(0)
+            GL30.glBindVertexArray(0)
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,0)
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,0)
+            GL30.glDeleteVertexArrays(sentinelVao)
+            GL15.glDeleteBuffers(sentinelBuffer)
+            GL20.glDeleteProgram(dummyProgram)
+            gpu.deleteTexture(sentinelTexture)
+            gpu.resetManagedState()
+        }
+    }
+
+    @Test
+    fun `consecutive outer scopes and a different destination reuse or resize safely`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,1f)
+        val first = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(64f,64f,0.5f)))
+        var firstTarget: ClipTarget? = null
+        runClipped(first,{}) {
+            firstTarget = assertNotNull(PreciseClip.activeTarget)
+            gpu.drawNativeQuad(0f,0f,128f,128f,f(255,0,0,255))
+        }
+        assertNull(PreciseClip.activeTarget,"the retained target is not active between scopes")
+        gpu.clearScene(transparent,1f)
+        val second = assertNotNull(gpu.clipQuad(10f,10f,90f,90f,rotated(64f,64f,-0.4f)))
+        runClipped(second,{}) {
+            assertSame(firstTarget,assertNotNull(PreciseClip.activeTarget),"retain storage across outer scopes")
+            gpu.drawNativeQuad(0f,0f,128f,128f,f(0,255,0,255))
+        }
+        gpu.finish()
+        var pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,64,64),intArrayOf(0,255,0,255),"second consecutive scope",2)
+        assertBytes(gpu.pixel(pixels,4,4),intArrayOf(0,0,0,0),"outside the second scope",0)
+
+        val small = gpu.auxScene(64)
+        gpu.clearAux(small,transparent,1f)
+        val axis = assertNotNull(gpu.clipQuad(8f,8f,56f,56f,size=64))
+        runClipped(axis,{}) {
+            gpu.drawNativeQuad(0f,0f,64f,64f,f(0,0,255,255),mvp=gpu.orthoFor(64))
+        }
+        gpu.finish()
+        pixels = gpu.readAuxColor(small)
+        assertBytes(gpu.auxPixel(pixels,small,32,32),intArrayOf(0,0,255,255),"axis scope on 64px destination",2)
+        assertBytes(gpu.auxPixel(pixels,small,4,4),intArrayOf(0,0,0,0),"outside the 64px scissor",0)
+        assertBytes(gpu.auxPixel(pixels,small,32,60),intArrayOf(0,0,0,0),"bottom is scissored with the live height",0)
+
+        gpu.clearAux(small,transparent,1f)
+        val smallPolygon = assertNotNull(gpu.clipQuad(8f,8f,56f,56f,rotated(32f,32f,0.4f),size=64))
+        runClipped(smallPolygon,{}) {
+            assertEquals(64,assertNotNull(PreciseClip.activeTarget).width,"target recreated for the smaller destination")
+            gpu.drawNativeQuad(0f,0f,64f,64f,f(255,0,0,255),mvp=gpu.orthoFor(64))
+        }
+        gpu.clearScene(transparent,1f)
+        val largeAgain = assertNotNull(gpu.clipQuad(12f,12f,116f,116f,rotated(64f,64f,0.2f)))
+        runClipped(largeAgain,{}) {
+            assertEquals(128,assertNotNull(PreciseClip.activeTarget).width,"target recreated for the 128px destination")
+            gpu.drawNativeQuad(0f,0f,128f,128f,f(255,255,0,255))
+        }
+        gpu.finish()
+        pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,64,64),intArrayOf(255,255,0,255),"resized target works",2)
+    }
+
+    @Test
+    fun `color and depth outside a clip survive every destination depth format`() {
+        val gpu = harness()
+        val formats = arrayOf(
+            Triple("D24",0x81A6,GL11.GL_UNSIGNED_INT),
+            Triple("D32F",0x8CAC,GL11.GL_FLOAT),
+            Triple("unsized",GL11.GL_DEPTH_COMPONENT,GL11.GL_FLOAT),
+        )
+        val backdrop = clear(200,100,50,128)
+        val red = f(255,0,0,255)
+        val blue = f(0,0,255,255)
+        for((name,internal,type) in formats) {
+            gpu.resetManagedState()
+            val scene = gpu.auxScene(96,internal,GL11.GL_DEPTH_COMPONENT,type)
+            gpu.clearAux(scene,backdrop,0.7f)
+            // Prior content, including depth, must be seeded into the temporary target and copied
+            // back untouched where the clip does not draw.
+            gpu.drawNativeQuad(70f,70f,92f,92f,blue,true,mvp=gpu.orthoFor(96))
+            val diamond = assertNotNull(gpu.clipQuad(8f,8f,88f,88f,rotated(48f,48f,0.5f),size=96),name)
+            runClipped(diamond,{}) {
+                gpu.drawNativeQuad(0f,0f,96f,96f,red,true,mvp=gpu.orthoFor(96))
+            }
+            gpu.finish()
+            val pixels = gpu.readAuxColor(scene)
+            val depth = gpu.readAuxDepth(scene)
+            assertBytes(gpu.auxPixel(pixels,scene,4,4),intArrayOf(100,50,25,128),"$name outside colour",1)
+            assertEquals(0.7f,gpu.auxDepth(scene,depth,4,4),2e-3f,"$name outside depth")
+            assertBytes(gpu.auxPixel(pixels,scene,48,48),intArrayOf(255,0,0,255),"$name inside colour",2)
+            assertEquals(0.5f,gpu.auxDepth(scene,depth,48,48),2e-3f,"$name inside depth")
+            assertBytes(gpu.auxPixel(pixels,scene,80,80),intArrayOf(0,0,255,255),"$name prior colour",2)
+            assertEquals(0.5f,gpu.auxDepth(scene,depth,80,80),2e-3f,"$name prior depth")
+            assertNull(PreciseClip.lastFailure,"$name must not fail closed: ${PreciseClip.lastFailure}")
+        }
+    }
+
+    @Test
+    fun `shader depth copy is exact and ignores a nondefault compare mode`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        val source = gpu.auxScene(96)
+        val destination = gpu.auxScene(96)
+        gpu.clearAux(source,transparent,0.35f)
+        gpu.clearAux(destination,clear(10,20,30,255),0.9f)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,source.depth)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MIN_FILTER,GL11.GL_LINEAR)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MAG_FILTER,GL11.GL_LINEAR)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_S,GL11.GL_REPEAT)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_T,GL11.GL_REPEAT)
+        GL14.glTexParameteri(GL11.GL_TEXTURE_2D,GL14.GL_TEXTURE_COMPARE_MODE,GL14.GL_COMPARE_R_TO_TEXTURE)
+        GL14.glTexParameteri(GL11.GL_TEXTURE_2D,GL14.GL_TEXTURE_COMPARE_FUNC,GL11.GL_LEQUAL)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+        try {
+            gpu.bindAux(destination)
+            GlStateManager._disableScissorTest()
+            GlStateManager._disableDepthTest()
+            GlStateManager._enableDepthTest()
+            GlStateManager._depthFunc(GL11.GL_ALWAYS)
+            GlStateManager._depthMask(true)
+            GlStateManager._colorMask(false,false,false,false)
+            GL11.glDisable(GL11.GL_STENCIL_TEST)
+            GlStateManager._disableCull()
+            ClipPipeline.drawDepth(source.depth)
+            GL11.glFinish()
+            val depth = gpu.readAuxDepth(destination)
+            assertEquals(0.35f,gpu.auxDepth(destination,depth,10,10),2e-3f,"copied depth texel")
+            assertEquals(0.35f,gpu.auxDepth(destination,depth,90,85),2e-3f,"copied depth texel 2")
+            val color = gpu.readAuxColor(destination)
+            assertBytes(gpu.auxPixel(color,destination,10,10),intArrayOf(10,20,30,255),"depth copy must not tint",1)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,source.depth)
+            assertEquals(GL11.GL_LINEAR,GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MIN_FILTER),"min filter preserved")
+            assertEquals(GL11.GL_REPEAT,GL11.glGetTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_S),"wrap preserved")
+            assertEquals(
+                GL14.GL_COMPARE_R_TO_TEXTURE,
+                GL14.glGetTexParameteri(GL11.GL_TEXTURE_2D,GL14.GL_TEXTURE_COMPARE_MODE),
+                "compare mode preserved"
+            )
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+        } finally {
+            glResetTextureDepthState(source.depth)
+            gpu.resetManagedState()
+        }
+    }
+
+    @Test
+    fun `diagnostic replay preserves clip state and clips both replays`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,1f)
+        val diamond = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(64f,64f,0.5f)))
+        val verifier = ReplayVerifier()
+        try {
+            runClipped(diamond,{}) {
+                verifier.beginFrame()
+                verifier.compare { gpu.drawNativeQuad(0f,0f,128f,128f,f(255,0,0,255)) }
+                verifier.endFrame()
+                // The verifier's copy-back changes depth/stencil/masks and culling. The mask must
+                // still suppress pixels outside the polygon for the draw that follows it.
+                gpu.drawNativeQuad(0f,0f,128f,128f,f(0,0,255,255))
+            }
+        } finally {
+            verifier.close()
+        }
+        gpu.finish()
+        val pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,64,64),intArrayOf(0,0,255,255),"draw after replay stays clipped",2)
+        assertBytes(gpu.pixel(pixels,4,4),intArrayOf(0,0,0,0),"outside stays clipped after replay",0)
+    }
+
+    @Test
+    fun `runClipped keeps the block exception when the exit flush also fails`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,1f)
+        val diamond = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(64f,64f,0.5f)))
+        val blockError = IllegalStateException("block failed")
+        val flushError = IllegalArgumentException("exit flush failed")
+        var flushes = 0
+        val thrown = assertFailsWith<IllegalStateException> {
+            runClipped(diamond,{
+                flushes++
+                if(flushes == 2) throw flushError
+            }) {
+                throw blockError
+            }
+        }
+        assertEquals(blockError,thrown,"the block exception must not be replaced")
+        assertEquals(1,thrown.suppressed.size,"the cleanup failure is attached, not thrown instead")
+        assertEquals(flushError,thrown.suppressed[0])
+        assertEquals(0,PreciseClip.depth,"restoration still ran")
+    }
+
     // ---- helpers -------------------------------------------------------------------------
+
+    private fun glResetTextureDepthState(texture: Int) {
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,texture)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MIN_FILTER,GL11.GL_NEAREST)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MAG_FILTER,GL11.GL_NEAREST)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_S,GL11.GL_CLAMP)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_T,GL11.GL_CLAMP)
+        GL14.glTexParameteri(GL11.GL_TEXTURE_2D,GL14.GL_TEXTURE_COMPARE_MODE,GL11.GL_NONE)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+    }
 
     private fun quadMesh(gpu: GpuHarness, rect: FloatArray, corners: Array<FloatArray>): GradientMesh {
         val mesh = GradientMesh()
@@ -847,6 +1413,15 @@ class GradientGpuTest {
 
     private fun clear(r: Int, g: Int, b: Int, a: Int) = intArrayOf(r,g,b,a)
 
+    private fun f(r: Int, g: Int, b: Int, a: Int) =
+        floatArrayOf(r / 255f,g / 255f,b / 255f,a / 255f)
+
+    private fun rotated(centerX: Float, centerY: Float, angle: Float) =
+        Matrix4f().translate(centerX,centerY,0f).rotateZ(angle).translate(-centerX,-centerY,0f)
+
+    private fun depthAt(gpu: GpuHarness, depth: FloatArray, x: Int, y: Int): Float =
+        depth[(gpu.height - 1 - y) * gpu.width + x]
+
     private fun assertQuadPixel(
         gpu: GpuHarness,
         pixels: IntArray,
@@ -955,6 +1530,24 @@ private class GpuHarness {
     private val ortho: Matrix4f
     private val readBuffer: ByteBuffer
 
+    /** A destination shaped like the game's main target: RGBA8 plus a depth texture, no stencil. */
+    private var sceneFramebuffer = 0
+    private var sceneColor = 0
+    private var sceneDepth = 0
+    private var sceneColorBuffer: ByteBuffer? = null
+    private var sceneDepthBuffer: FloatBuffer? = null
+
+    /** An independent destination used to prove target reuse/resize and depth-format handling. */
+    class AuxScene(val size: Int, val framebuffer: Int, val color: Int, val depth: Int)
+
+    private val auxScenes = ArrayList<AuxScene>()
+
+    /** An independent position/colour program, the shape of vanilla's GUI shader. */
+    private var nativeProgram = 0
+    private var nativeArray = 0
+    private var nativeBuffer = 0
+    private var nativeMvp = -1
+
     init {
         if(!GLFW.glfwInit()) throw AssertionError("GLFW could not initialise: ${glfwError()}")
         GLFW.glfwDefaultWindowHints()
@@ -969,6 +1562,9 @@ private class GpuHarness {
         GLFW.glfwMakeContextCurrent(window)
         GL.createCapabilities()
         if(!GL.getCapabilities().OpenGL32) throw AssertionError("OpenGL 3.2 is required: ${GL11.glGetString(GL11.GL_VERSION)}")
+        // Precise clipping uses GlStateManager for raster state that native draws share with it;
+        // its methods assert the render thread, which a bare GLFW context has not declared yet.
+        if(!RenderSystem.isOnRenderThread()) RenderSystem.initRenderThread()
         println(
             "GRADIENT GPU CONTEXT vendor=${GL11.glGetString(GL11.GL_VENDOR)} " +
                 "renderer=${GL11.glGetString(GL11.GL_RENDERER)} version=${GL11.glGetString(GL11.GL_VERSION)}"
@@ -1098,10 +1694,326 @@ private class GpuHarness {
         return shader
     }
 
+    // ---- precise clip scene --------------------------------------------------------------
+
+    /** Creates the seeded destination lazily; it is deliberately without a stencil attachment. */
+    fun ensureScene() {
+        if(sceneFramebuffer != 0) return
+        sceneColor = GL11.glGenTextures()
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,sceneColor)
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,GL11.GL_RGBA8,width,height,0,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,null as ByteBuffer?)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MIN_FILTER,GL11.GL_NEAREST)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MAG_FILTER,GL11.GL_NEAREST)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+        sceneDepth = GL11.glGenTextures()
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,sceneDepth)
+        // The same unsized depth request the game's RenderTarget uses; the driver resolves it.
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,GL11.GL_DEPTH_COMPONENT,width,height,0,GL11.GL_DEPTH_COMPONENT,GL11.GL_FLOAT,null as ByteBuffer?)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MIN_FILTER,GL11.GL_NEAREST)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MAG_FILTER,GL11.GL_NEAREST)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+        sceneFramebuffer = GL30.glGenFramebuffers()
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,sceneFramebuffer)
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,GL30.GL_COLOR_ATTACHMENT0,GL11.GL_TEXTURE_2D,sceneColor,0)
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,GL30.GL_DEPTH_ATTACHMENT,GL11.GL_TEXTURE_2D,sceneDepth,0)
+        val status = GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER)
+        check(status == GL30.GL_FRAMEBUFFER_COMPLETE) { "the clip scene framebuffer is incomplete: 0x${Integer.toHexString(status)}" }
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,0)
+        sceneColorBuffer = BufferUtils.createByteBuffer(width*height*4)
+        sceneDepthBuffer = BufferUtils.createFloatBuffer(width*height)
+    }
+
+    /** Binds the scene and clears it to a straight colour and a constant depth. */
+    fun clearScene(clear: IntArray, depth: Float) {
+        ensureScene()
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,sceneFramebuffer)
+        GL11.glViewport(0,0,width,height)
+        GlStateManager._disableScissorTest()
+        GlStateManager._depthMask(true)
+        val alpha = clear[3] / 255f
+        GL11.glClearColor(clear[0] / 255f * alpha,clear[1] / 255f * alpha,clear[2] / 255f * alpha,alpha)
+        GL11.glClearDepth(depth.toDouble())
+        GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
+    }
+
+    fun bindScene() {
+        ensureScene()
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,sceneFramebuffer)
+        GL11.glViewport(0,0,width,height)
+    }
+
+    fun readSceneColor(): IntArray {
+        ensureScene()
+        val buffer = sceneColorBuffer!!
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,sceneFramebuffer)
+        GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT,1)
+        GL11.glReadPixels(0,0,width,height,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,buffer)
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,0)
+        return IntArray(width * height * 4) { buffer.get(it).toInt() and 255 }
+    }
+
+    fun readSceneDepth(): FloatArray {
+        ensureScene()
+        val buffer = sceneDepthBuffer!!
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,sceneFramebuffer)
+        buffer.clear()
+        GL11.glReadPixels(0,0,width,height,GL11.GL_DEPTH_COMPONENT,GL11.GL_FLOAT,buffer)
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,0)
+        val result = FloatArray(width * height)
+        buffer.clear()
+        buffer.get(result)
+        return result
+    }
+
+    /** The scene's resolved attachment formats, the same query the clip engine makes. */
+    fun sceneInfo() = FramebufferQuery.read(sceneFramebuffer)!!
+
+    val sceneFramebufferId get() = sceneFramebuffer
+
+    /**
+     * Creates an RGBA8 destination with a caller-chosen depth image and no stencil attachment.
+     * The default is the unsized `DEPTH_COMPONENT`/`FLOAT` form Minecraft's target resolves.
+     */
+    fun auxScene(
+        size: Int,
+        depthInternal: Int = GL11.GL_DEPTH_COMPONENT,
+        depthFormat: Int = GL11.GL_DEPTH_COMPONENT,
+        depthType: Int = GL11.GL_FLOAT,
+    ): AuxScene {
+        val color = GL11.glGenTextures()
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,color)
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,GL11.GL_RGBA8,size,size,0,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,null as ByteBuffer?)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MIN_FILTER,GL11.GL_NEAREST)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MAG_FILTER,GL11.GL_NEAREST)
+        val depth = GL11.glGenTextures()
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,depth)
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,depthInternal,size,size,0,depthFormat,depthType,null as ByteBuffer?)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MIN_FILTER,GL11.GL_NEAREST)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MAG_FILTER,GL11.GL_NEAREST)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+        val framebuffer = GL30.glGenFramebuffers()
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,framebuffer)
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,GL30.GL_COLOR_ATTACHMENT0,GL11.GL_TEXTURE_2D,color,0)
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,GL30.GL_DEPTH_ATTACHMENT,GL11.GL_TEXTURE_2D,depth,0)
+        val status = GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER)
+        check(status == GL30.GL_FRAMEBUFFER_COMPLETE) { "aux ${size}x$size framebuffer is incomplete: 0x${Integer.toHexString(status)}" }
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,0)
+        val scene = AuxScene(size,framebuffer,color,depth)
+        auxScenes += scene
+        return scene
+    }
+
+    fun bindAux(scene: AuxScene) {
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,scene.framebuffer)
+        GL11.glViewport(0,0,scene.size,scene.size)
+    }
+
+    fun clearAux(scene: AuxScene, clear: IntArray, depth: Float) {
+        bindAux(scene)
+        GlStateManager._disableScissorTest()
+        GlStateManager._depthMask(true)
+        val alpha = clear[3] / 255f
+        GL11.glClearColor(clear[0] / 255f * alpha,clear[1] / 255f * alpha,clear[2] / 255f * alpha,alpha)
+        GL11.glClearDepth(depth.toDouble())
+        GL11.glClear(GL11.GL_COLOR_BUFFER_BIT or GL11.GL_DEPTH_BUFFER_BIT)
+    }
+
+    fun readAuxColor(scene: AuxScene): IntArray {
+        val buffer = BufferUtils.createByteBuffer(scene.size * scene.size * 4)
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,scene.framebuffer)
+        GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT,1)
+        GL11.glReadPixels(0,0,scene.size,scene.size,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,buffer)
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,0)
+        return IntArray(scene.size * scene.size * 4) { buffer.get(it).toInt() and 255 }
+    }
+
+    fun readAuxDepth(scene: AuxScene): FloatArray {
+        val buffer = BufferUtils.createFloatBuffer(scene.size * scene.size)
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,scene.framebuffer)
+        GL11.glReadPixels(0,0,scene.size,scene.size,GL11.GL_DEPTH_COMPONENT,GL11.GL_FLOAT,buffer)
+        GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,0)
+        val result = FloatArray(scene.size * scene.size)
+        buffer.clear()
+        buffer.get(result)
+        return result
+    }
+
+    fun auxPixel(buffer: IntArray, scene: AuxScene, x: Int, y: Int): IntArray {
+        val at = ((scene.size - 1 - y) * scene.size + x) * 4
+        return intArrayOf(buffer[at],buffer[at + 1],buffer[at + 2],buffer[at + 3])
+    }
+
+    fun auxDepth(scene: AuxScene, depth: FloatArray, x: Int, y: Int): Float =
+        depth[(scene.size - 1 - y) * scene.size + x]
+
+    fun orthoFor(size: Int): Matrix4f = Matrix4f().setOrtho(0f,size.toFloat(),size.toFloat(),0f,-1f,1f)
+
+    /**
+     * Projects a clip rect through the production helper, with the bare context's 1:1 ortho.
+     *
+     * The pose is the only knob a test needs: the viewport and ortho are 1:1, so a translated or
+     * rotated pose is exactly the local-to-output transform a GUI scope would freeze.
+     */
+    fun clipQuad(
+        left: Float, top: Float, right: Float, bottom: Float,
+        pose: Matrix4f = identity,
+        projective: ProjectiveTransform? = null,
+        size: Int = width,
+    ): ClipPolygon? {
+        val viewport = intArrayOf(0,0,size,size)
+        val quad = ClipPolygon()
+        val projected = ClipGeometry.projectRect(
+            left,top,right,bottom,pose,orthoFor(size),projective,viewport,size,quad
+        )
+        return if(projected) quad else null
+    }
+
+    /** Restores every state GlStateManager caches to the bare-context default. */
+    fun resetManagedState() {
+        GL11.glDisable(GL11.GL_SCISSOR_TEST)
+        GlStateManager._enableScissorTest()
+        GlStateManager._disableScissorTest()
+        GlStateManager._enableDepthTest()
+        GlStateManager._disableDepthTest()
+        GlStateManager._enableCull()
+        GlStateManager._disableCull()
+        GlStateManager._enableBlend()
+        GlStateManager._disableBlend()
+        GlStateManager._depthFunc(GL11.GL_ALWAYS)
+        GlStateManager._depthFunc(GL11.GL_LEQUAL)
+        GlStateManager._depthMask(false)
+        GlStateManager._depthMask(true)
+        GlStateManager._colorMask(false,false,false,false)
+        GlStateManager._colorMask(true,true,true,true)
+        GL11.glDisable(GL11.GL_STENCIL_TEST)
+        GL11.glStencilMask(0xFF)
+        GL11.glStencilFunc(GL11.GL_ALWAYS,0,0xFF)
+        GL11.glStencilOp(GL11.GL_KEEP,GL11.GL_KEEP,GL11.GL_KEEP)
+        GL11.glClearStencil(0)
+        GL20.glUseProgram(0)
+        GL30.glBindVertexArray(0)
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,0)
+        GlStateManager._activeTexture(GL13.GL_TEXTURE0)
+        GlStateManager._bindTexture(0)
+    }
+
+    private fun ensureNative() {
+        if(nativeProgram != 0) return
+        val vertex = shader(
+            GL20.GL_VERTEX_SHADER,
+            "#version 150\n" +
+                "in vec2 aPosition;\n" +
+                "in vec4 aColor;\n" +
+                "uniform mat4 uMvp;\n" +
+                "out vec4 vColor;\n" +
+                "void main(){ gl_Position = uMvp * vec4(aPosition, 0.0, 1.0); vColor = aColor; }\n"
+        )
+        val fragment = shader(
+            GL20.GL_FRAGMENT_SHADER,
+            "#version 150\n" +
+                "in vec4 vColor;\n" +
+                "out vec4 fragColor;\n" +
+                "void main(){ fragColor = vColor; }\n"
+        )
+        nativeProgram = GL20.glCreateProgram()
+        GL20.glAttachShader(nativeProgram,vertex)
+        GL20.glAttachShader(nativeProgram,fragment)
+        GL20.glBindAttribLocation(nativeProgram,0,"aPosition")
+        GL20.glBindAttribLocation(nativeProgram,1,"aColor")
+        GL20.glLinkProgram(nativeProgram)
+        check(GL20.glGetProgrami(nativeProgram,GL20.GL_LINK_STATUS) != 0) { GL20.glGetProgramInfoLog(nativeProgram) }
+        nativeMvp = GL20.glGetUniformLocation(nativeProgram,"uMvp")
+        check(nativeMvp >= 0)
+        nativeArray = GL30.glGenVertexArrays()
+        nativeBuffer = GL15.glGenBuffers()
+        GL30.glBindVertexArray(nativeArray)
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,nativeBuffer)
+        GL20.glEnableVertexAttribArray(0)
+        GL20.glVertexAttribPointer(0,2,GL11.GL_FLOAT,false,24,0L)
+        GL20.glEnableVertexAttribArray(1)
+        GL20.glVertexAttribPointer(1,4,GL11.GL_FLOAT,false,24,8L)
+        GL30.glBindVertexArray(0)
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,0)
+        GL20.glDeleteShader(vertex)
+        GL20.glDeleteShader(fragment)
+    }
+
+    /**
+     * Draws one axis-aligned quad through an independent position/colour program.
+     *
+     * It only touches depth/blend/program bindings; the stencil test an enclosing clip installed is
+     * left alone, which is what makes the pixels prove the clip applies to native shaders.
+     */
+    fun drawNativeQuad(
+        left: Float, top: Float, right: Float, bottom: Float,
+        color: FloatArray,
+        writeDepth: Boolean = false,
+        mvp: Matrix4f = ortho,
+        reverseWinding: Boolean = false,
+    ) {
+        ensureNative()
+        if(!writeDepth) {
+            GlStateManager._disableDepthTest()
+            GlStateManager._depthMask(false)
+        } else {
+            GlStateManager._enableDepthTest()
+            GlStateManager._depthFunc(GL11.GL_LEQUAL)
+            GlStateManager._depthMask(true)
+        }
+        GlStateManager._disableBlend()
+        GlStateManager._disableCull()
+        GlStateManager._colorMask(true,true,true,true)
+        GL20.glUseProgram(nativeProgram)
+        GL30.glBindVertexArray(nativeArray)
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,nativeBuffer)
+        val data = FloatArray(6 * 6)
+        fun put(index: Int, x: Float, y: Float) {
+            val at = index * 6
+            data[at] = x; data[at + 1] = y
+            data[at + 2] = color[0]; data[at + 3] = color[1]; data[at + 4] = color[2]; data[at + 5] = color[3]
+        }
+        put(0,left,top); put(1,right,top); put(2,left,bottom)
+        put(3,right,top); put(4,right,bottom); put(5,left,bottom)
+        if(reverseWinding) {
+            put(0,left,top); put(1,left,bottom); put(2,right,top)
+            put(3,right,top); put(4,left,bottom); put(5,right,bottom)
+        }
+        val buffer = BufferUtils.createFloatBuffer(36)
+        buffer.put(data).flip()
+        GL15.glBufferData(GL15.GL_ARRAY_BUFFER,buffer,GL15.GL_STREAM_DRAW)
+        val matrix = BufferUtils.createFloatBuffer(16)
+        mvp.get(matrix)
+        matrix.position(0).limit(16)
+        GL20.glUniformMatrix4fv(nativeMvp,false,matrix)
+        GL11.glDrawArrays(GL11.GL_TRIANGLES,0,6)
+        GL20.glUseProgram(0)
+        GL30.glBindVertexArray(0)
+        GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,0)
+        GlStateManager._depthMask(true)
+        GlStateManager._disableDepthTest()
+    }
+
+    fun finish() {
+        GL11.glFinish()
+    }
+
     fun close() {
-        // The pipeline keeps static GL names; release them while this context is still current
+        // The pipelines keep static GL names; release them while this context is still current
         // and before the window (and with it the context) is destroyed.
         GradientPipeline.close()
+        PreciseClip.close()
+        for(scene in auxScenes) {
+            GL30.glDeleteFramebuffers(scene.framebuffer)
+            GL11.glDeleteTextures(scene.color)
+            GL11.glDeleteTextures(scene.depth)
+        }
+        auxScenes.clear()
+        if(sceneFramebuffer != 0) GL30.glDeleteFramebuffers(sceneFramebuffer)
+        if(sceneColor != 0) GL11.glDeleteTextures(sceneColor)
+        if(sceneDepth != 0) GL11.glDeleteTextures(sceneDepth)
+        if(nativeProgram != 0) GL20.glDeleteProgram(nativeProgram)
+        if(nativeArray != 0) GL30.glDeleteVertexArrays(nativeArray)
+        if(nativeBuffer != 0) GL15.glDeleteBuffers(nativeBuffer)
         GL30.glDeleteFramebuffers(framebuffer)
         GL11.glDeleteTextures(color)
         GLFW.glfwDestroyWindow(window)

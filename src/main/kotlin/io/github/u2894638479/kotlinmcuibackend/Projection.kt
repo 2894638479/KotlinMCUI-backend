@@ -13,9 +13,9 @@ import org.joml.Matrix4f
  * surface point while the positions are unchanged.
  */
 internal class ProjectiveTransform(
-    private val m00: Float, private val m01: Float, private val m02: Float,
-    private val m10: Float, private val m11: Float, private val m12: Float,
-    private val m20: Float, private val m21: Float, private val m22: Float,
+    internal val m00: Float, internal val m01: Float, internal val m02: Float,
+    internal val m10: Float, internal val m11: Float, internal val m12: Float,
+    internal val m20: Float, internal val m21: Float, internal val m22: Float,
 ) {
     val isAffine get() = m20 == 0f && m21 == 0f && m22 == 1f
 

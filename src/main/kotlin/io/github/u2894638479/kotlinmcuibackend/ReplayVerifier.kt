@@ -1,7 +1,5 @@
 package io.github.u2894638479.kotlinmcuibackend
 
-import com.mojang.blaze3d.pipeline.TextureTarget
-import net.minecraft.client.Minecraft
 import org.lwjgl.opengl.GL11.*
 import org.lwjgl.opengl.GL30.*
 import org.lwjgl.system.MemoryUtil
@@ -10,9 +8,20 @@ import java.io.File
 import java.nio.ByteBuffer
 import javax.imageio.ImageIO
 
-/** Diagnostic only: replay one frozen display list twice from the same colour and depth buffers. */
+/**
+ * Diagnostic only: replay one frozen display list twice from the same colour and depth buffers.
+ *
+ * It snapshots whatever framebuffer is bound at the call, not the game's main target, because a
+ * precise clip scope routes drawing into an owned target. The snapshot is built with the same
+ * attachment formats as the source, so copying depth back is legal even for a combined
+ * depth-stencil target; the clip target's own stencil contents do not change during a replay.
+ */
 internal class ReplayVerifier {
-    private var saved: TextureTarget? = null
+    private var saved: ClipTarget? = null
+    private var savedWidth = -1
+    private var savedHeight = -1
+    private var savedColor = -1
+    private var savedDepth = -1
     private var expected = MemoryUtil.memAlloc(0)
     private var actual = MemoryUtil.memAlloc(0)
     private var expectedDepth = MemoryUtil.memAlloc(0)
@@ -31,56 +40,86 @@ internal class ReplayVerifier {
         println("ORDERCHECK frame=$frame segments=$segments pixels=$comparedPixels diff=0 depth_diff=0")
     }
 
+    /** Releases the diagnostic snapshot target and readback buffers. */
+    fun close() {
+        saved?.destroy()
+        saved = null
+        savedWidth = -1
+        savedHeight = -1
+        MemoryUtil.memFree(expected)
+        MemoryUtil.memFree(actual)
+        MemoryUtil.memFree(expectedDepth)
+        MemoryUtil.memFree(actualDepth)
+        expected = MemoryUtil.memAlloc(0)
+        actual = MemoryUtil.memAlloc(0)
+        expectedDepth = MemoryUtil.memAlloc(0)
+        actualDepth = MemoryUtil.memAlloc(0)
+    }
+
     fun compare(replay: (Boolean) -> Unit) {
         check(glGetError() == GL_NO_ERROR) { "cannot verify a frame with a pending OpenGL error" }
-        val target = Minecraft.getInstance().mainRenderTarget
         val drawFbo = glGetInteger(GL_DRAW_FRAMEBUFFER_BINDING)
         val readFbo = glGetInteger(GL_READ_FRAMEBUFFER_BINDING)
-        check(drawFbo == target.frameBufferId) { "order verification requires the game's main render target" }
-        val width = target.width
-        val height = target.height
-        val clipped = glIsEnabled(GL_SCISSOR_TEST)
-        val viewport = IntArray(4)
-        glGetIntegerv(GL_VIEWPORT,viewport)
+        val info = FramebufferQuery.read(drawFbo)
+            ?: error("order verification needs a readable colour attachment on the draw framebuffer")
+        val width = info.width
+        val height = info.height
+        val hasDepth = info.depthInternal != 0
         val packKeys = intArrayOf(GL_PACK_ALIGNMENT,GL_PACK_ROW_LENGTH,GL_PACK_SKIP_PIXELS,GL_PACK_SKIP_ROWS)
         val packValues = packKeys.map { glGetInteger(it) }
+        // The verifier runs inside an active clip for a precise-clip frame. Snapshot the complete
+        // raster state: seeding/copying a depth attachment changes stencil/depth tests, masks,
+        // culling and viewport, and rebinding the framebuffer alone cannot restore them.
+        val raster = RasterSnapshot.capture()
+        fun restoreTargets() {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER,drawFbo)
+            glBindFramebuffer(GL_READ_FRAMEBUFFER,readFbo)
+            raster.restore()
+        }
         try {
             glDisable(GL_SCISSOR_TEST)
-            if(saved?.width != width || saved?.height != height) {
-                saved?.destroyBuffers()
-                saved = TextureTarget(width,height,target.useDepth,Minecraft.ON_OSX)
+            if(saved == null || savedWidth != width || savedHeight != height ||
+                savedColor != info.colorInternal || savedDepth != info.depthInternal
+            ) {
+                saved?.destroy()
+                saved = ClipTarget.create(info)
+                if(saved == null) error("order verification could not create a matching snapshot target")
+                savedWidth = width
+                savedHeight = height
+                savedColor = info.colorInternal
+                savedDepth = info.depthInternal
                 for(buffer in arrayOf(expected,actual,expectedDepth,actualDepth)) MemoryUtil.memFree(buffer)
                 expected = MemoryUtil.memAlloc(width*height*4)
                 actual = MemoryUtil.memAlloc(width*height*4)
-                expectedDepth = MemoryUtil.memAlloc(if(target.useDepth) width*height*4 else 0)
-                actualDepth = MemoryUtil.memAlloc(if(target.useDepth) width*height*4 else 0)
+                expectedDepth = MemoryUtil.memAlloc(if(hasDepth) width*height*4 else 0)
+                actualDepth = MemoryUtil.memAlloc(if(hasDepth) width*height*4 else 0)
             }
             val snapshot = saved!!
-            val mask = GL_COLOR_BUFFER_BIT or if(target.useDepth) GL_DEPTH_BUFFER_BIT else 0
-            fun copy(from: Int, to: Int) {
+            fun copy(toSnapshot: Boolean): Boolean {
                 glDisable(GL_SCISSOR_TEST)
-                glBindFramebuffer(GL_READ_FRAMEBUFFER,from)
-                glBindFramebuffer(GL_DRAW_FRAMEBUFFER,to)
-                glBlitFramebuffer(0,0,width,height,0,0,width,height,mask,GL_NEAREST)
+                val copied = if(toSnapshot) snapshot.seed(info,drawFbo) else snapshot.copyBack(info,drawFbo)
+                if(!copied) error("order verification could not copy the framebuffer")
+                return copied
             }
             fun bindTarget() {
-                glBindFramebuffer(GL_FRAMEBUFFER,target.frameBufferId)
-                glViewport(viewport[0],viewport[1],viewport[2],viewport[3])
-                if(clipped) glEnable(GL_SCISSOR_TEST) else glDisable(GL_SCISSOR_TEST)
+                restoreTargets()
             }
             fun read(color: ByteBuffer, depth: ByteBuffer) {
-                glBindFramebuffer(GL_READ_FRAMEBUFFER,target.frameBufferId)
+                glBindFramebuffer(GL_READ_FRAMEBUFFER,drawFbo)
                 for(key in packKeys) glPixelStorei(key,if(key == GL_PACK_ALIGNMENT) 1 else 0)
                 glReadPixels(0,0,width,height,GL_RGBA,GL_UNSIGNED_BYTE,color)
-                if(target.useDepth) glReadPixels(0,0,width,height,GL_DEPTH_COMPONENT,GL_FLOAT,depth)
+                if(hasDepth) glReadPixels(0,0,width,height,GL_DEPTH_COMPONENT,GL_FLOAT,depth)
                 val error = glGetError()
                 check(error == GL_NO_ERROR) { "order verification readback failed: OpenGL error $error" }
             }
-            copy(target.frameBufferId,snapshot.frameBufferId)
+            copy(true)
             bindTarget()
             replay(false)
             read(expected,expectedDepth)
-            copy(snapshot.frameBufferId,target.frameBufferId)
+            // Both replays must start from the exact same state. The first replay changes depth,
+            // masks and program bindings, so restore before copying the reference image back.
+            bindTarget()
+            copy(false)
             bindTarget()
             replay(true)
             read(actual,actualDepth)
@@ -88,7 +127,7 @@ internal class ReplayVerifier {
             var depthDifferences = 0
             for(i in 0 until width*height) {
                 if(expected.getInt(i*4) != actual.getInt(i*4)) differences++
-                if(target.useDepth && expectedDepth.getInt(i*4) != actualDepth.getInt(i*4)) depthDifferences++
+                if(hasDepth && expectedDepth.getInt(i*4) != actualDepth.getInt(i*4)) depthDifferences++
             }
             segments++
             comparedPixels += width.toLong()*height
@@ -101,8 +140,7 @@ internal class ReplayVerifier {
         } finally {
             glBindFramebuffer(GL_READ_FRAMEBUFFER,readFbo)
             glBindFramebuffer(GL_DRAW_FRAMEBUFFER,drawFbo)
-            glViewport(viewport[0],viewport[1],viewport[2],viewport[3])
-            if(clipped) glEnable(GL_SCISSOR_TEST) else glDisable(GL_SCISSOR_TEST)
+            raster.restore()
             packKeys.forEachIndexed { i, key -> glPixelStorei(key,packValues[i]) }
         }
     }

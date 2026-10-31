@@ -55,6 +55,8 @@ sort bounds or block pruning. Pairs which stayed in order need no overlap test.
 Scissor entry/exit commits the list before raster state changes. Items, tooltips and invalid perspective
 projections commit prior draws before native/immediate work. The root drains foreign GUI work before
 its own drawing interval and drains its own buffers at frame end. The framework has no public `flush()`.
+The exact clip contract, native-draw integration, target reuse and state restoration are documented in
+[render-clip.md](render-clip.md).
 
 ## Pixel verification
 

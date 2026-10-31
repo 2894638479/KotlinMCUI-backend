@@ -312,6 +312,12 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     /** Validated primitive arguments, reused so a call writes no temporary float array. */
     private val primitive = PrimitiveSnapshot()
 
+    /** One projected clip polygon, its four frozen edges, the viewport and the entry MVP. */
+    private val clipQuad = ClipPolygon()
+    private val clipEdges = FloatArray(4)
+    private val clipViewport = IntArray(4)
+    private val clipMvp = Matrix4f()
+
     /** The frame is over: whatever the decorators left in the list is replayed now. */
     internal fun endFrame(renderParam: GuiGraphics) {
         commit(renderParam)
@@ -1125,17 +1131,36 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
 
     context(renderParam: GuiGraphics)
     override fun withScissor(rect: Rect, block: () -> Unit) {
-        // A scope change cannot be deferred: queued draws must be out before the scissors move.
-        forceSubmit(renderParam)
-        (rect / guiScale).withIntEdges { left, top, right, bottom ->
-            renderParam.enableScissor(left,top,right,bottom)
-            try {
-                block()
-            } finally {
-                forceSubmit(renderParam)
-                renderParam.disableScissor()
-            }
-        }
+        // The four edges and the complete local-to-output transform are frozen before the block;
+        // every scope transition submits whatever was recorded under the state it was recorded in.
+        val quad = projectedClip(rect)
+        runClipped(quad, {
+            forceSubmit(renderParam)
+            renderParam.flush()
+        }, block)
+    }
+
+    /**
+     * Projects a scope rectangle through the pose, the active projective and the draw's
+     * projection/model-view pair.
+     *
+     * The viewport and destination height make the result framebuffer pixels, which is the space
+     * the stencil mask is drawn in. A null answer means the rect or the transform is unusable and
+     * the scope must fail closed.
+     */
+    context(renderParam: GuiGraphics)
+    private fun projectedClip(rect: Rect): ClipPolygon? {
+        if(!ClipGeometry.readRect(rect,clipEdges)) return null
+        val height = PreciseClip.destinationHeight()
+        if(height <= 0) return null
+        PreciseClip.viewport(clipViewport)
+        if(clipViewport[2] <= 0 || clipViewport[3] <= 0) return null
+        clipMvp.set(RenderSystem.getProjectionMatrix()).mul(RenderSystem.getModelViewMatrix())
+        val projected = ClipGeometry.projectRect(
+            clipEdges[0],clipEdges[1],clipEdges[2],clipEdges[3],
+            renderParam.pose().last().pose(),clipMvp,perspective,clipViewport,height,clipQuad
+        )
+        return if(projected) clipQuad else null
     }
 
     /**
