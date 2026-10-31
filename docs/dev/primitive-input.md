@@ -12,6 +12,20 @@
 The format belongs to the overload. Nothing inspects the image to choose a stride, and an empty or
 failed image never turns a textured call into a colour-only one.
 
+## Colour contract
+
+A quad's four colours are the values of one bilinear field at the corners of the **untransformed**
+rectangle. With local `u = (x - left) / width` and `v = (y - top) / height`, the weights are
+`(1-u)(1-v)`, `u(1-v)`, `(1-u)v` and `uv` for `lt`, `rt`, `lb` and `rb`. Each corner is
+premultiplied first (`rgb *= a`), and both premultiplied colour and alpha are interpolated in float;
+the encoded 8-bit components are used directly, with no linear-light conversion. A triangle list
+uses the same premultiplied rule, with barycentric weights over its three vertex colours.
+
+The four primitive calls emit the same gradient vertex payload, which is frozen before the call
+returns. The renderer no longer records a per-vertex tint through the platform vertex consumer for
+these paths; the payload is described in `gradient-pipeline.md`. Text is unchanged and still uses
+the native glyph buffers.
+
 ## Validation order
 
 1. A triangle list checks `colors.size % 3 == 0` and
@@ -28,6 +42,10 @@ failed image never turns a textured call into a colour-only one.
    list.
 4. The UV rect is normalised against the nominal image size. Negative and out-of-range UVs stay as
    given; they are not clamped and no sampling decision is made here.
+5. A valid positive-`w` projective transform is applied before recording, and a corner without a
+   positive finite `w` keeps the existing whole-primitive fallback: the failed preflight writes no
+   vertices, then the whole primitive is recorded with the projection omitted rather than only its
+   valid prefix. This is the pre-existing eye-plane policy; no new public input rule is introduced.
 
 `PrimitiveSnapshot` owns the reusable float storage for a quad, its normalised UVs and the image
 size. `PrimitiveInput` owns the structure, numeric and texture-resolution checks. Neither allocates
@@ -68,28 +86,37 @@ A textured call resolves the image after its numeric input passed:
   the unloaded original.
 
 A confirmed failure therefore keeps the textured geometry, UVs, per-vertex colours and fixed stride;
-it never becomes an untextured fill or a grey rectangle. Loading and readiness stay internal.
+it never becomes an untextured fill or a grey rectangle. Loading and readiness stay internal. The
+texture's own sampler parameters (filtering, wrapping and repetition) are used unchanged; the
+gradient's local coordinate is independent of the UV, so repetition or cropping never restarts or
+rescales the corner field.
 
 ## Borrowing
 
 `Rect`, `uv`, `MeasureArray` and `ColorArray` are consumed before the call returns. The quad path
-copies its edges and UVs into `PrimitiveSnapshot` before recording; the triangle path copies each
-vertex into the frame's pooled vertex arrays during recording. The caller may immediately rewrite a
-`MutRect` or reuse the typed arrays without changing an already recorded primitive.
+copies its edges, UVs and corner colours into `PrimitiveSnapshot` and then into the frame's pooled
+vertex arrays; the triangle path copies each vertex and colour during recording. The caller may
+immediately rewrite a `MutRect` or reuse the typed arrays without changing an already recorded
+primitive.
 
 ## Ordering diagnostics
 
 The triangle order trace reads positions at the stride fixed by the overload. The textured branch
 skips its `u, v` pair, so UV values cannot widen or move the traced geometry box. Rendering order,
-batching keys, barriers, scissor and replay are unchanged by the input migration.
+batching keys, barriers, scissor and replay are unchanged by the gradient implementation: a run is
+still a maximal sequence of one `typeKeyOf(kind, texture, text)` value, and quad colours do not
+enter that key.
 
 ## Tests and limits
 
-`PrimitiveInputTest` covers both triangle formats and both quad formats through the same helpers the
-renderer calls, including malformed lengths, the empty no-op, numeric rejection of the last vertex,
-nominal image-size rejection, legal out-of-range UVs, missing-texture mapping, recorded vertex data
-and reuse of a `MutRect`/typed arrays after recording. The tests need no OpenGL context.
+`PrimitiveInputTest` and `GradientContractTest` cover both triangle formats and both quad formats
+through the same helpers the renderer calls, including malformed lengths, the empty no-op, numeric
+rejection of the last vertex, nominal image-size rejection, legal out-of-range UVs, missing-texture
+mapping, recorded gradient payload, corner freezing, the bilinear reference, and positive-`w`
+projection. These tests need no OpenGL context and stay in the ordinary `test` task.
 
-Rasterisation, texture binding and visual missing-texture output still require a live Minecraft
-client; the JVM tests can only assert the decisions and the recorded vertex/UV/colour data that feed
-those paths.
+Rasterisation, blending and the actual shader are covered separately by `testGradientGpu`, which
+creates a hidden GLFW context, compiles the production shader and compares framebuffer pixels with
+an independent implementation of the contract. The GPU task is excluded from `test` by its tag and
+requires an OpenGL 3.2 driver; it does not launch Minecraft. See `gradient-pipeline.md` for the
+pipeline, state model and the exact test limits.

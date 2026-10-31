@@ -1,6 +1,5 @@
 package io.github.u2894638479.kotlinmcuibackend
 
-import com.mojang.blaze3d.vertex.VertexConsumer
 import io.github.u2894638479.kotlinmcui.image.ImageHolder
 import io.github.u2894638479.kotlinmcui.image.ImageSource
 import io.github.u2894638479.kotlinmcui.math.Color
@@ -208,11 +207,13 @@ class PrimitiveInputTest {
         colors[1] = Color.GREEN
         colors[2] = Color.BLUE
         val out = Capture()
-        PrimitiveEmit.triangles(out,identity,vertices,colors,false,0f,0f)
+        assertTrue(PrimitiveEmit.triangles(out,identity,vertices,colors,false,0f,0f,null))
         assertEquals(3,out.vertices.size)
         assertContentEquals(floatArrayOf(10f,20f,30f,40f,50f,60f),out.vertices.flatMap { listOf(it.x,it.y) }.toFloatArray())
-        assertEquals(listOf(Color.RED.rgbaInt,Color.GREEN.rgbaInt,Color.BLUE.rgbaInt),out.vertices.map { it.color })
-        assertTrue(out.vertices.none { it.uvSet })
+        assertEquals(listOf(Color.RED.rgbaInt,Color.GREEN.rgbaInt,Color.BLUE.rgbaInt),out.vertices.map { it.c0.rgbaInt })
+        assertEquals(listOf(GradientMode.TRIANGLE),out.vertices.map { it.mode }.distinct())
+        assertTrue(out.vertices.all { it.gradientU == 0f && it.gradientV == 0f && it.gradientW == 1f })
+        assertTrue(out.vertices.all { it.textureU == 0f && it.textureV == 0f })
     }
 
     @Test
@@ -235,94 +236,102 @@ class PrimitiveInputTest {
         colors[1] = Color.GREEN
         colors[2] = Color.BLUE
         val out = Capture()
-        PrimitiveEmit.triangles(out,identity,vertices,colors,true,16f,16f)
+        assertTrue(PrimitiveEmit.triangles(out,identity,vertices,colors,true,16f,16f,null))
         assertEquals(3,out.vertices.size)
         assertContentEquals(floatArrayOf(1f,2f,3f,4f,5f,6f),out.vertices.flatMap { listOf(it.x,it.y) }.toFloatArray())
-        assertContentEquals(floatArrayOf(0f,0f,0.5f,0f,1f,1f),out.vertices.flatMap { listOf(it.u,it.v) }.toFloatArray())
-        assertEquals(listOf(Color.RED.rgbaInt,Color.GREEN.rgbaInt,Color.BLUE.rgbaInt),out.vertices.map { it.color })
+        assertContentEquals(floatArrayOf(0f,0f,0.5f,0f,1f,1f),out.vertices.flatMap { listOf(it.textureU,it.textureV) }.toFloatArray())
+        assertEquals(listOf(Color.RED.rgbaInt,Color.GREEN.rgbaInt,Color.BLUE.rgbaInt),out.vertices.map { it.c0.rgbaInt })
+        assertEquals(GradientMode.TRIANGLE_TEXTURED,out.vertices[0].mode)
 
         vertices[0] = 999.px
         vertices[2] = 999.px
         colors[0] = Color.WHITE
         assertEquals(1f,out.vertices[0].x)
-        assertEquals(0f,out.vertices[0].u)
-        assertEquals(Color.RED.rgbaInt,out.vertices[0].color)
+        assertEquals(0f,out.vertices[0].textureU)
+        assertEquals(Color.RED.rgbaInt,out.vertices[0].c0.rgbaInt)
     }
 
     @Test
     fun `quad overload records the contracted triangle split`() {
         val xs = floatArrayOf(0f,10f,0f,10f)
         val ys = floatArrayOf(0f,0f,10f,10f)
+        val ws = floatArrayOf(1f,1f,1f,1f)
         val out = Capture()
-        PrimitiveEmit.quad(out,identity,xs,ys,Color.RED,Color.GREEN,Color.BLUE,Color.WHITE)
+        PrimitiveEmit.quad(out,identity,xs,ys,ws,Color.RED,Color.GREEN,Color.BLUE,Color.WHITE)
         assertEquals(6,out.vertices.size)
         assertContentEquals(floatArrayOf(0f,0f,10f,0f,0f,10f,10f,0f,10f,10f,0f,10f),
             out.vertices.flatMap { listOf(it.x,it.y) }.toFloatArray())
-        assertEquals(
-            listOf(Color.RED.rgbaInt,Color.GREEN.rgbaInt,Color.BLUE.rgbaInt,
-                Color.GREEN.rgbaInt,Color.WHITE.rgbaInt,Color.BLUE.rgbaInt),
-            out.vertices.map { it.color }
+        // Every vertex carries the whole field, so the same corner list appears six times.
+        assertEquals(List(6) { Color.RED.rgbaInt },out.vertices.map { it.c0.rgbaInt })
+        assertEquals(List(6) { Color.GREEN.rgbaInt },out.vertices.map { it.c1.rgbaInt })
+        assertEquals(List(6) { Color.BLUE.rgbaInt },out.vertices.map { it.c2.rgbaInt })
+        assertEquals(List(6) { Color.WHITE.rgbaInt },out.vertices.map { it.c3.rgbaInt })
+        // Every vertex repeats the same four-corner field and its own local coordinate.
+        assertTrue(out.vertices.all {
+            it.c0 == Color.RED && it.c1 == Color.GREEN && it.c2 == Color.BLUE && it.c3 == Color.WHITE
+        })
+        assertContentEquals(
+            floatArrayOf(0f,0f, 1f,0f, 0f,1f, 1f,0f, 1f,1f, 0f,1f),
+            out.vertices.flatMap { listOf(it.gradientU,it.gradientV) }.toFloatArray()
         )
+        assertTrue(out.vertices.all { it.gradientW == 1f && it.mode == GradientMode.QUAD })
     }
 
     @Test
-    fun `textured quad maps each uv corner`() {
+    fun `textured quad maps each uv corner and keeps the local gradient coordinate`() {
         val xs = floatArrayOf(0f,10f,0f,10f)
         val ys = floatArrayOf(0f,0f,10f,10f)
+        val ws = floatArrayOf(1f,1f,1f,1f)
         val out = Capture()
         PrimitiveEmit.texturedQuad(
-            out,identity,xs,ys,0.25f,0.75f,0.1f,0.9f,
+            out,identity,xs,ys,ws,0.25f,0.75f,0.1f,0.9f,
             Color.RED,Color.GREEN,Color.BLUE,Color.WHITE
         )
         assertEquals(6,out.vertices.size)
         assertContentEquals(floatArrayOf(0.25f,0.1f,0.75f,0.1f,0.25f,0.9f,0.75f,0.1f,0.75f,0.9f,0.25f,0.9f),
-            out.vertices.flatMap { listOf(it.u,it.v) }.toFloatArray())
+            out.vertices.flatMap { listOf(it.textureU,it.textureV) }.toFloatArray())
+        assertContentEquals(
+            floatArrayOf(0f,0f, 1f,0f, 0f,1f, 1f,0f, 1f,1f, 0f,1f),
+            out.vertices.flatMap { listOf(it.gradientU,it.gradientV) }.toFloatArray()
+        )
+        assertEquals(GradientMode.QUAD_TEXTURED,out.vertices[0].mode)
     }
 
-    /** The real recording interface, with the same colour packing the renderer's recorder uses. */
-    private class Capture : VertexConsumer {
-        class Vertex(val x: Float,val y: Float,val u: Float,val v: Float,val color: Int,val uvSet: Boolean)
+    /** The real emission interface: it captures exactly what the renderer would freeze. */
+    private class Capture : GradientVertexSink {
+        class Vertex(
+            val x: Float,
+            val y: Float,
+            val gradientU: Float,
+            val gradientV: Float,
+            val gradientW: Float,
+            val c0: Color,
+            val c1: Color,
+            val c2: Color,
+            val c3: Color,
+            val textureU: Float,
+            val textureV: Float,
+            val mode: Int,
+        )
 
         val vertices = ArrayList<Vertex>()
-        private var x = 0f
-        private var y = 0f
-        private var u = 0f
-        private var v = 0f
-        private var color = 0
-        private var uvSet = false
 
-        override fun vertex(d: Double,e: Double,f: Double): VertexConsumer {
-            x = d.toFloat()
-            y = e.toFloat()
-            return this
+        override fun vertex(
+            x: Float,
+            y: Float,
+            z: Float,
+            gradientU: Float,
+            gradientV: Float,
+            gradientW: Float,
+            c0: Color,
+            c1: Color,
+            c2: Color,
+            c3: Color,
+            textureU: Float,
+            textureV: Float,
+            mode: Int,
+        ) {
+            vertices += Vertex(x,y,gradientU,gradientV,gradientW,c0,c1,c2,c3,textureU,textureV,mode)
         }
-
-        override fun color(i: Int,j: Int,k: Int,l: Int): VertexConsumer {
-            // Channel arguments back to the framework colour, so assertions compare like for like.
-            color = Color(i,j,k,l).rgbaInt
-            return this
-        }
-
-        override fun uv(f: Float,g: Float): VertexConsumer {
-            u = f
-            v = g
-            uvSet = true
-            return this
-        }
-
-        override fun overlayCoords(i: Int,j: Int): VertexConsumer = this
-
-        override fun uv2(i: Int,j: Int): VertexConsumer = this
-
-        override fun normal(f: Float,g: Float,h: Float): VertexConsumer = this
-
-        override fun endVertex() {
-            vertices += Vertex(x,y,u,v,color,uvSet)
-            uvSet = false
-        }
-
-        override fun defaultColor(i: Int,j: Int,k: Int,l: Int) {}
-
-        override fun unsetDefaultColor() {}
     }
 }

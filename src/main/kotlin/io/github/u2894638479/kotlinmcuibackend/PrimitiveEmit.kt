@@ -1,80 +1,51 @@
 package io.github.u2894638479.kotlinmcuibackend
 
-import com.mojang.blaze3d.vertex.VertexConsumer
 import io.github.u2894638479.kotlinmcui.math.Color
 import io.github.u2894638479.kotlinmcui.math.ColorArray
 import io.github.u2894638479.kotlinmcui.math.MeasureArray
 import org.joml.Matrix4f
 
 /**
- * The vertex writing shared by the renderer and its JVM conformance tests.
+ * Emits the contracted triangle splits into a [GradientVertexSink].
  *
- * The functions accept an already validated input; they do not read past the arrays, convert to
- * objects or allocate. Keeping them free of the render parameter is what lets the tests drive the
- * real recording loop without a GL context.
+ * These functions are free of OpenGL and of the render parameter, so the JVM tests drive the same
+ * emission the renderer does. They assume validated input and never read past a vertex.
  */
 internal object PrimitiveEmit {
-    /** Per-vertex tint, packed the way the platform's `color(r,g,b,a)` expects it. */
-    fun VertexConsumer.color(color: Color) = color(color.rInt,color.gInt,color.bInt,color.aInt)
-
     /**
-     * Records a whole triangle list at the stride fixed by the caller.
+     * The two triangles `(lt, rt, lb)` and `(rt, rb, lb)`.
      *
-     * Untextured vertices use `(x, y)`; textured vertices use `(x, y, u, v)`, with `u`/`v` divided
-     * by the nominal image size that was snapshotted before this call. The two formats are decided
-     * by the overload, never by resource availability.
+     * [gradientW] carries the original homogeneous weight of each corner: 1 for an affine pose, or
+     * the projection's `w` when the corner was divided by it already. The rasterizer divides the
+     * interpolated gradient coordinate by that same weight, which is exactly what makes a
+     * perspective image of the local field sample the original coordinate.
      */
-    fun triangles(
-        vc: VertexConsumer,
-        matrix: Matrix4f,
-        vertices: MeasureArray,
-        colors: ColorArray,
-        textured: Boolean,
-        imageWidth: Float,
-        imageHeight: Float,
-    ) {
-        val stride = if(textured) PrimitiveInput.XYUV_STRIDE else PrimitiveInput.XY_STRIDE
-        var index = 0
-        var color = 0
-        while(index < vertices.size) {
-            vc.vertex(matrix,vertices[index].raw.toFloat(),vertices[index + 1].raw.toFloat(),0f)
-            if(textured) {
-                vc.uv(
-                    vertices[index + 2].raw.toFloat() / imageWidth,
-                    vertices[index + 3].raw.toFloat() / imageHeight
-                )
-            }
-            vc.color(colors[color]).endVertex()
-            index += stride
-            color++
-        }
-    }
-
-    /** The two triangles the quad contract fixes, corners in `(lt, rt, lb, rb)` order. */
     fun quad(
-        vc: VertexConsumer,
+        sink: GradientVertexSink,
         matrix: Matrix4f,
         xs: FloatArray,
         ys: FloatArray,
+        gradientW: FloatArray,
         lt: Color,
         rt: Color,
         lb: Color,
         rb: Color,
     ) {
-        vc.vertex(matrix,xs[0],ys[0],0f).color(lt).endVertex()
-        vc.vertex(matrix,xs[1],ys[1],0f).color(rt).endVertex()
-        vc.vertex(matrix,xs[2],ys[2],0f).color(lb).endVertex()
-        vc.vertex(matrix,xs[1],ys[1],0f).color(rt).endVertex()
-        vc.vertex(matrix,xs[3],ys[3],0f).color(rb).endVertex()
-        vc.vertex(matrix,xs[2],ys[2],0f).color(lb).endVertex()
+        vertex(sink,matrix,xs[0],ys[0],gradientW[0],0f,0f,lt,rt,lb,rb,0f,0f,GradientMode.QUAD)
+        vertex(sink,matrix,xs[1],ys[1],gradientW[1],1f,0f,lt,rt,lb,rb,0f,0f,GradientMode.QUAD)
+        vertex(sink,matrix,xs[2],ys[2],gradientW[2],0f,1f,lt,rt,lb,rb,0f,0f,GradientMode.QUAD)
+        vertex(sink,matrix,xs[1],ys[1],gradientW[1],1f,0f,lt,rt,lb,rb,0f,0f,GradientMode.QUAD)
+        vertex(sink,matrix,xs[3],ys[3],gradientW[3],1f,1f,lt,rt,lb,rb,0f,0f,GradientMode.QUAD)
+        vertex(sink,matrix,xs[2],ys[2],gradientW[2],0f,1f,lt,rt,lb,rb,0f,0f,GradientMode.QUAD)
     }
 
-    /** The same split, carrying one uv per corner. */
+    /** The same split with one texture coordinate per corner; the gradient coordinate stays local. */
     fun texturedQuad(
-        vc: VertexConsumer,
+        sink: GradientVertexSink,
         matrix: Matrix4f,
         xs: FloatArray,
         ys: FloatArray,
+        gradientW: FloatArray,
         u0: Float,
         u1: Float,
         v0: Float,
@@ -84,11 +55,92 @@ internal object PrimitiveEmit {
         lb: Color,
         rb: Color,
     ) {
-        vc.vertex(matrix,xs[0],ys[0],0f).uv(u0,v0).color(lt).endVertex()
-        vc.vertex(matrix,xs[1],ys[1],0f).uv(u1,v0).color(rt).endVertex()
-        vc.vertex(matrix,xs[2],ys[2],0f).uv(u0,v1).color(lb).endVertex()
-        vc.vertex(matrix,xs[1],ys[1],0f).uv(u1,v0).color(rt).endVertex()
-        vc.vertex(matrix,xs[3],ys[3],0f).uv(u1,v1).color(rb).endVertex()
-        vc.vertex(matrix,xs[2],ys[2],0f).uv(u0,v1).color(lb).endVertex()
+        vertex(sink,matrix,xs[0],ys[0],gradientW[0],0f,0f,lt,rt,lb,rb,u0,v0,GradientMode.QUAD_TEXTURED)
+        vertex(sink,matrix,xs[1],ys[1],gradientW[1],1f,0f,lt,rt,lb,rb,u1,v0,GradientMode.QUAD_TEXTURED)
+        vertex(sink,matrix,xs[2],ys[2],gradientW[2],0f,1f,lt,rt,lb,rb,u0,v1,GradientMode.QUAD_TEXTURED)
+        vertex(sink,matrix,xs[1],ys[1],gradientW[1],1f,0f,lt,rt,lb,rb,u1,v0,GradientMode.QUAD_TEXTURED)
+        vertex(sink,matrix,xs[3],ys[3],gradientW[3],1f,1f,lt,rt,lb,rb,u1,v1,GradientMode.QUAD_TEXTURED)
+        vertex(sink,matrix,xs[2],ys[2],gradientW[2],0f,1f,lt,rt,lb,rb,u0,v1,GradientMode.QUAD_TEXTURED)
     }
+
+    private fun vertex(
+        sink: GradientVertexSink,
+        matrix: Matrix4f,
+        x: Float,
+        y: Float,
+        w: Float,
+        gu: Float,
+        gv: Float,
+        c0: Color,
+        c1: Color,
+        c2: Color,
+        c3: Color,
+        u: Float,
+        v: Float,
+        mode: Int,
+    ) {
+        sink.vertex(
+            matrix.m00() * x + matrix.m10() * y + matrix.m30(),
+            matrix.m01() * x + matrix.m11() * y + matrix.m31(),
+            matrix.m02() * x + matrix.m12() * y + matrix.m32(),
+            gu,gv,w,c0,c1,c2,c3,u,v,mode
+        )
+    }
+
+    /**
+     * Emits a whole triangle list, returning `false` when a vertex has no positive-w image.
+     *
+     * The validity pass runs before the first write, so an invalid projective vertex leaves the
+     * sink untouched instead of recording a partial list.
+     */
+    fun triangles(
+        sink: GradientVertexSink,
+        matrix: Matrix4f,
+        vertices: MeasureArray,
+        colors: ColorArray,
+        textured: Boolean,
+        imageWidth: Float,
+        imageHeight: Float,
+        projection: ProjectiveTransform?,
+    ): Boolean {
+        val stride = if(textured) PrimitiveInput.XYUV_STRIDE else PrimitiveInput.XY_STRIDE
+        val mode = if(textured) GradientMode.TRIANGLE_TEXTURED else GradientMode.TRIANGLE
+        val point = PROJECTED
+        if(projection != null) {
+            var index = 0
+            while(index < vertices.size) {
+                if(!projection.project(vertices[index].raw.toFloat(),vertices[index + 1].raw.toFloat(),point)) return false
+                index += stride
+            }
+        }
+        var index = 0
+        var color = 0
+        while(index < vertices.size) {
+            var x = vertices[index].raw.toFloat()
+            var y = vertices[index + 1].raw.toFloat()
+            var w = 1f
+            if(projection != null) {
+                projection.project(x,y,point)
+                x = point[0]
+                y = point[1]
+                w = point[2]
+            }
+            val c = colors[color]
+            sink.vertex(
+                matrix.m00() * x + matrix.m10() * y + matrix.m30(),
+                matrix.m01() * x + matrix.m11() * y + matrix.m31(),
+                matrix.m02() * x + matrix.m12() * y + matrix.m32(),
+                0f,0f,w,c,c,c,c,
+                if(textured) vertices[index + 2].raw.toFloat() / imageWidth else 0f,
+                if(textured) vertices[index + 3].raw.toFloat() / imageHeight else 0f,
+                mode
+            )
+            index += stride
+            color++
+        }
+        return true
+    }
+
+    /** One reusable projected point; emission is single-threaded and calls never nest. */
+    private val PROJECTED = FloatArray(3)
 }

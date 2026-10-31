@@ -1,0 +1,1117 @@
+package io.github.u2894638479.kotlinmcuibackend
+
+import io.github.u2894638479.kotlinmcui.math.Color
+import io.github.u2894638479.kotlinmcui.math.ColorArray
+import io.github.u2894638479.kotlinmcui.math.MeasureArray
+import io.github.u2894638479.kotlinmcui.math.px
+import org.joml.Matrix4f
+import org.joml.Vector3f
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.Tag
+import org.lwjgl.BufferUtils
+import org.lwjgl.glfw.GLFW
+import org.lwjgl.opengl.GL
+import org.lwjgl.opengl.GL11
+import org.lwjgl.opengl.GL13
+import org.lwjgl.opengl.GL14
+import org.lwjgl.opengl.GL15
+import org.lwjgl.opengl.GL20
+import org.lwjgl.opengl.GL30
+import org.lwjgl.system.MemoryStack
+import org.lwjgl.system.MemoryUtil
+import java.nio.ByteBuffer
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToInt
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+/**
+ * Pixel conformance against a real OpenGL context.
+ *
+ * This is the part the JVM tests cannot prove: it creates a hidden GLFW window, compiles the
+ * production [GradientPipeline] shader source, builds vertices through the same [PrimitiveEmit]
+ * and [GradientMesh] the renderer uses, draws into an RGBA framebuffer, reads the pixels back and
+ * compares them with [GradientReference], an independent statement of the contract. It never
+ * launches Minecraft or a visible window.
+ *
+ * The task is `testGradientGpu`; `test` excludes the `gpu` tag. A failed or missing context is a
+ * test failure with the driver error, never a skip.
+ */
+@Tag("gpu")
+class GradientGpuTest {
+    @Test
+    fun `opaque non affine quad centre and edges`() {
+        val gpu = harness()
+        val rect = floatArrayOf(8f,8f,73f,73f)
+        val corners = arrayOf(rgba(255,255,255,255),rgba(255,0,0,255),rgba(0,0,0,255),rgba(0,0,0,255))
+        val pixels = gpu.render(transparent) {
+            val mesh = quadMesh(gpu,rect,corners)
+            gpu.draw(mesh)
+        }
+        val samples = arrayOf(40 to 40, 9 to 9, 71 to 71, 9 to 71, 71 to 9, 40 to 10, 10 to 40)
+        for((x,y) in samples) assertQuadPixel(gpu,pixels,rect,corners,x,y,"opaque quad")
+        val centre = gpu.pixel(pixels,40,40)
+        assertBytes(centre,intArrayOf(128,64,64,255),"opaque centre",2)
+        // The old two-affine-colour interpretation would leave green and blue at zero here.
+        assertTrue(centre[1] > 32 && centre[2] > 32,"centre must carry both green and blue: ${centre.toList()}")
+
+        // Transposing the corner colours must transpose the field.
+        val transposed = arrayOf(rgba(255,255,255,255),rgba(0,0,0,255),rgba(255,0,0,255),rgba(0,0,0,255))
+        val flipped = gpu.render(transparent) {
+            gpu.draw(quadMesh(gpu,rect,transposed))
+        }
+        for((x,y) in arrayOf(20 to 50, 50 to 20, 40 to 40)) {
+            val u = (x + 0.5f - rect[0]) / (rect[2] - rect[0])
+            val v = (y + 0.5f - rect[1]) / (rect[3] - rect[1])
+            val reference = GradientReference.bilinear(
+                transposed[0],transposed[1],transposed[2],transposed[3],u,v
+            )
+            assertPixel(gpu.pixel(flipped,x,y),reference,"transposed quad at $x,$y")
+        }
+    }
+
+    @Test
+    fun `alpha zero corners hide their rgb`() {
+        val gpu = harness()
+        val rect = floatArrayOf(8f,8f,73f,73f)
+        val corners = arrayOf(rgba(255,0,0,255),rgba(255,0,0,255),rgba(0,0,255,0),rgba(0,0,255,0))
+        val onBlack = gpu.render(transparent) {
+            gpu.draw(quadMesh(gpu,rect,corners))
+        }
+        // On a transparent target the buffer holds premultiplied values: blue at the bottom must
+        // not appear even though its straight RGB is saturated.
+        val bottom = gpu.pixel(onBlack,40,68)
+        val bottomUv = local(rect,40,68)
+        val expected = GradientReference.bilinear(corners[0],corners[1],corners[2],corners[3],bottomUv[0],bottomUv[1])
+        assertPixel(bottom,expected,"hidden rgb",2)
+        assertTrue(bottom[2] <= 4,"premultiplied blue leaked at the transparent corner: ${bottom.toList()}")
+
+        val onWhite = gpu.render(clear(255,255,255,255)) {
+            gpu.draw(quadMesh(gpu,rect,corners))
+        }
+        val composited = GradientReference.over(expected,rgba(255,255,255,255))
+        assertPixel(gpu.pixel(onWhite,40,68),composited,"hidden rgb over white",2)
+        assertEquals(255,gpu.pixel(onWhite,40,68)[3],"an opaque backdrop must stay alpha 1")
+    }
+
+    @Test
+    fun `nonblack partial alpha backdrop is premultiplied before compositing`() {
+        val gpu = harness()
+        val backdrop = clear(200,100,50,128)
+        val stored = gpu.render(backdrop) {}
+        assertBytes(gpu.pixel(stored,10,10),intArrayOf(100,50,25,128),"premultiplied clear",1)
+
+        val rect = floatArrayOf(8f,8f,73f,73f)
+        val source = rgba(255,0,0,64)
+        val pixels = gpu.render(backdrop) {
+            gpu.draw(quadMesh(gpu,rect,arrayOf(source,source,source,source)))
+        }
+        val expected = GradientReference.over(
+            GradientReference.premultiply(source),
+            GradientReference.premultiply(rgba(200,100,50,128))
+        )
+        assertPixel(gpu.pixel(pixels,40,40),expected,"partial backdrop composite",2)
+        // A fully transparent source must leave the premultiplied backdrop exactly as stored.
+        val transparentSource = rgba(0,0,0,0)
+        val untouched = gpu.render(backdrop) {
+            gpu.draw(quadMesh(gpu,rect,arrayOf(transparentSource,transparentSource,transparentSource,transparentSource)))
+        }
+        assertBytes(gpu.pixel(untouched,40,40),intArrayOf(100,50,25,128),"transparent source",1)
+    }
+
+    @Test
+    fun `overlapping triangle lists composite in declared order`() {
+        val gpu = harness()
+        val blue = rgba(0,0,255,255)
+        val red = rgba(255,0,0,128)
+        val vertices = MeasureArray(12)
+        vertices[0] = 20.px; vertices[1] = 20.px
+        vertices[2] = 90.px; vertices[3] = 20.px
+        vertices[4] = 20.px; vertices[5] = 90.px
+        vertices[6] = 40.px; vertices[7] = 40.px
+        vertices[8] = 110.px; vertices[9] = 40.px
+        vertices[10] = 40.px; vertices[11] = 110.px
+        val colors = ColorArray(6)
+        for(i in 0 until 3) colors[i] = Color(0,0,255,255)
+        for(i in 3 until 6) colors[i] = Color(255,0,0,128)
+        val mesh = GradientMesh()
+        assertTrue(PrimitiveEmit.triangles(mesh,gpu.identity,vertices,colors,false,0f,0f,null))
+        val pixels = gpu.render(transparent) { gpu.draw(mesh) }
+
+        val composite = GradientReference.over(
+            GradientReference.premultiply(red),
+            GradientReference.premultiply(blue)
+        )
+        assertPixel(gpu.pixel(pixels,50,50),composite,"triangle overlap",2)
+        assertPixel(gpu.pixel(pixels,30,30),GradientReference.premultiply(blue),"blue only",2)
+        assertPixel(gpu.pixel(pixels,95,45),GradientReference.premultiply(red),"red only",2)
+    }
+
+    @Test
+    fun `mixed quads and triangles share one draw and keep their own fields`() {
+        val gpu = harness()
+        val mesh = GradientMesh()
+        val rect = floatArrayOf(8f,8f,73f,73f)
+        PrimitiveEmit.quad(mesh,gpu.identity,cornerXs(rect),cornerYs(rect),ones,
+            color(rgba(255,255,255,255)),color(rgba(255,0,0,255)),
+            color(rgba(0,0,0,255)),color(rgba(0,0,255,0)))
+        val vertices = MeasureArray(6)
+        vertices[0] = 8.px; vertices[1] = 8.px
+        vertices[2] = 72.px; vertices[3] = 8.px
+        vertices[4] = 8.px; vertices[5] = 72.px
+        val colors = ColorArray(3)
+        colors[0] = Color(0,255,0,255)
+        colors[1] = Color(255,255,0,255)
+        colors[2] = Color(0,255,255,255)
+        assertTrue(PrimitiveEmit.triangles(mesh,gpu.identity,vertices,colors,false,0f,0f,null))
+        assertEquals(9,mesh.vertexCount,"one mesh must carry both shapes")
+        val pixels = gpu.render(transparent) { gpu.draw(mesh) }
+
+        // The quad's field is bilinear even though a triangle list follows it in the same mesh.
+        val quadUv = local(rect,40,40)
+        val quadExpected = GradientReference.bilinear(
+            rgba(255,255,255,255),rgba(255,0,0,255),rgba(0,0,0,255),rgba(0,0,255,0),
+            quadUv[0],quadUv[1]
+        )
+        assertPixel(gpu.pixel(pixels,40,40),quadExpected,"mixed quad",2)
+
+        // The triangle list is barycentric with its own three colours.
+        val weights = barycentric(floatArrayOf(8f,8f,72f,8f,8f,72f),25.5f,25.5f)
+        val expected = FloatArray(4) { channel ->
+            GradientReference.premultiply(rgba(0,255,0,255))[channel] * weights[0] +
+                GradientReference.premultiply(rgba(255,255,0,255))[channel] * weights[1] +
+                GradientReference.premultiply(rgba(0,255,255,255))[channel] * weights[2]
+        }
+        assertPixel(gpu.pixel(pixels,25,25),expected,"mixed triangles",2)
+    }
+
+    @Test
+    fun `diagonal strip has no seam or doubled coverage`() {
+        val gpu = harness()
+        val rect = floatArrayOf(8f,8f,73f,73f)
+        val corners = arrayOf(rgba(255,255,255,255),rgba(255,0,0,255),rgba(0,0,0,255),rgba(0,0,0,255))
+        val pixels = gpu.render(transparent) {
+            gpu.draw(quadMesh(gpu,rect,corners))
+        }
+        // x + y = 80 is exactly the shared edge in pixel centres for this rect.
+        for(x in 8..72) {
+            val y = 80 - x
+            if(y !in 0 until gpu.height) continue
+            val u = (x + 0.5f - rect[0]) / (rect[2] - rect[0])
+            val v = (y + 0.5f - rect[1]) / (rect[3] - rect[1])
+            val expected = GradientReference.bilinear(corners[0],corners[1],corners[2],corners[3],u,v)
+            val actual = gpu.pixel(pixels,x,y)
+            assertPixel(actual,expected,"diagonal $x,$y",2)
+            assertEquals(255,actual[3],"a diagonal sample must be fully covered at $x,$y")
+        }
+    }
+
+    @Test
+    fun `half texture alpha times half tint alpha over blue and transparent`() {
+        val gpu = harness()
+        val texture = gpu.texture(1,arrayOf(intArrayOf(255,0,0,128)))
+        try {
+            val rect = floatArrayOf(8f,8f,73f,73f)
+            val tint = rgba(255,0,0,128)
+            fun drawOver(clear: IntArray): IntArray = gpu.render(clear) {
+                gpu.draw(gpu.texturedQuad(rect,0f,1f,0f,1f,arrayOf(tint,tint,tint,tint)),texture)
+            }
+
+            val overBlue = drawOver(clear(0,0,255,255))
+            val bluePixel = gpu.pixel(overBlue,40,40)
+            assertBytes(bluePixel,intArrayOf(64,0,191,255),"half alpha over blue",2)
+            assertEquals(255,bluePixel[3],"an opaque target must remain opaque")
+
+            val overTransparent = drawOver(transparent)
+            assertBytes(gpu.pixel(overTransparent,40,40),intArrayOf(64,0,0,64),"half alpha over transparent",2)
+        } finally {
+            gpu.deleteTexture(texture)
+        }
+    }
+
+    @Test
+    fun `nonwhite texture transparent texel and repeat uv keep the local gradient`() {
+        val gpu = harness()
+        val rect = floatArrayOf(8f,8f,73f,73f)
+        val texels = arrayOf(
+            intArrayOf(10,200,30,255), intArrayOf(0,0,0,0),
+            intArrayOf(255,255,255,255), intArrayOf(40,50,60,128)
+        )
+        val texture = gpu.texture(2,texels)
+        try {
+            val tint = arrayOf(rgba(100,150,200,255),rgba(200,50,100,255),rgba(0,255,0,180),rgba(255,255,255,255))
+            // uv 0..2 over a 2x2 texture repeats twice; the gradient still spans the rect once.
+            val pixels = gpu.render(transparent) {
+                gpu.draw(gpu.texturedQuad(rect,0f,2f,0f,2f,tint),texture)
+            }
+            // Sample away from texel boundaries (local 0.25, 0.75, ...): a coordinate exactly on
+            // a repeat seam is implementation-defined for NEAREST filtering.
+            for((x,y) in arrayOf(20 to 24, 28 to 20, 48 to 52, 56 to 44, 64 to 60, 30 to 60)) {
+                val uv = local(rect,x,y)
+                val gradient = GradientReference.bilinear(tint[0],tint[1],tint[2],tint[3],uv[0],uv[1])
+                val texel = texel(texels,2,uv[0] * 2f,uv[1] * 2f,true)
+                val expected = GradientReference.textured(gradient,texel)
+                assertPixel(gpu.pixel(pixels,x,y),expected,"repeat texture at $x,$y",2)
+            }
+        } finally {
+            gpu.deleteTexture(texture)
+        }
+
+        // A transparent texel leaves the backdrop alone even when its RGB is bright.
+        val transparentTexel = gpu.texture(1,arrayOf(intArrayOf(255,0,255,0)))
+        try {
+            val white = rgba(255,255,255,255)
+            val pixels = gpu.render(clear(0,255,0,255)) {
+                gpu.draw(gpu.texturedQuad(rect,0f,1f,0f,1f,arrayOf(white,white,white,white)),transparentTexel)
+            }
+            assertBytes(gpu.pixel(pixels,40,40),intArrayOf(0,255,0,255),"transparent texel",2)
+        } finally {
+            gpu.deleteTexture(transparentTexel)
+        }
+    }
+
+    @Test
+    fun `triangles interpolate premultiplied barycentric colours`() {
+        val gpu = harness()
+        val vertices = MeasureArray(6)
+        vertices[0] = 8.px; vertices[1] = 8.px
+        vertices[2] = 72.px; vertices[3] = 8.px
+        vertices[4] = 8.px; vertices[5] = 72.px
+        val colors = ColorArray(3)
+        colors[0] = Color(255,0,0,255)
+        colors[1] = Color(0,0,255,0)
+        colors[2] = Color(0,255,0,128)
+        val mesh = GradientMesh()
+        assertTrue(PrimitiveEmit.triangles(mesh,gpu.identity,vertices,colors,false,0f,0f,null))
+        val pixels = gpu.render(transparent) { gpu.draw(mesh) }
+
+        // Barycentric reference at a few interior points.
+        val triangle = floatArrayOf(8f,8f,72f,8f,8f,72f)
+        for((x,y) in arrayOf(20 to 20, 30 to 15, 15 to 30)) {
+            val weights = barycentric(triangle,x + 0.5f,y + 0.5f)
+            val expected = FloatArray(4) { channel ->
+                GradientReference.premultiply(rgba(255,0,0,255))[channel] * weights[0] +
+                    GradientReference.premultiply(rgba(0,0,255,0))[channel] * weights[1] +
+                    GradientReference.premultiply(rgba(0,255,0,128))[channel] * weights[2]
+            }
+            assertPixel(gpu.pixel(pixels,x,y),expected,"triangle at $x,$y",2)
+        }
+    }
+
+    @Test
+    fun `textured triangle multiplies the texel once`() {
+        val gpu = harness()
+        val texels = arrayOf(intArrayOf(255,255,255,255))
+        val texture = gpu.texture(1,texels)
+        try {
+            val vertices = MeasureArray(12)
+            vertices[0] = 16.px; vertices[1] = 16.px; vertices[2] = 0.px; vertices[3] = 0.px
+            vertices[4] = 80.px; vertices[5] = 16.px; vertices[6] = 1.px; vertices[7] = 0.px
+            vertices[8] = 16.px; vertices[9] = 80.px; vertices[10] = 0.px; vertices[11] = 1.px
+            val colors = ColorArray(3)
+            colors[0] = Color(255,0,0,255)
+            colors[1] = Color(0,255,0,255)
+            colors[2] = Color(0,0,255,128)
+            val mesh = GradientMesh()
+            assertTrue(PrimitiveEmit.triangles(mesh,gpu.identity,vertices,colors,true,1f,1f,null))
+            val pixels = gpu.render(clear(10,20,30,255)) {
+                gpu.draw(mesh,texture)
+            }
+            val triangle = floatArrayOf(16f,16f,80f,16f,16f,80f)
+            for((x,y) in arrayOf(30 to 30, 25 to 20, 20 to 25)) {
+                val weights = barycentric(triangle,x + 0.5f,y + 0.5f)
+                val gradient = FloatArray(4) { channel ->
+                    GradientReference.premultiply(rgba(255,0,0,255))[channel] * weights[0] +
+                        GradientReference.premultiply(rgba(0,255,0,255))[channel] * weights[1] +
+                        GradientReference.premultiply(rgba(0,0,255,128))[channel] * weights[2]
+                }
+                val expected = GradientReference.over(
+                    GradientReference.textured(gradient,rgba(255,255,255,255)),
+                    rgba(10,20,30,255)
+                )
+                assertPixel(gpu.pixel(pixels,x,y),expected,"textured triangle at $x,$y",2)
+            }
+        } finally {
+            gpu.deleteTexture(texture)
+        }
+    }
+
+    @Test
+    fun `positive w projection keeps the source local field`() {
+        val gpu = harness()
+        val rect = floatArrayOf(10f,10f,90f,90f)
+        val projection = ProjectiveTransform(1f,0f,0f, 0f,1f,0f, 0.002f,0f,1f)
+        val corners = arrayOf(rgba(255,255,255,255),rgba(255,0,0,255),rgba(0,0,0,255),rgba(0,0,0,255))
+        val point = FloatArray(3)
+        val xs = FloatArray(4)
+        val ys = FloatArray(4)
+        val ws = FloatArray(4)
+        for(i in 0 until 4) {
+            val x = if(i == 0 || i == 2) rect[0] else rect[2]
+            val y = if(i < 2) rect[1] else rect[3]
+            assertTrue(projection.project(x,y,point))
+            xs[i] = point[0]
+            ys[i] = point[1]
+            ws[i] = point[2]
+        }
+        val pixels = gpu.render(transparent) {
+            val mesh = GradientMesh()
+            PrimitiveEmit.quad(mesh,gpu.identity,xs,ys,ws,
+                color(corners[0]),color(corners[1]),color(corners[2]),color(corners[3]))
+            gpu.draw(mesh)
+        }
+
+        var differsFromAffine = false
+        for((x,y) in arrayOf(20 to 20, 40 to 40, 60 to 60, 30 to 60, 60 to 30)) {
+            val px = x + 0.5f
+            val py = y + 0.5f
+            // Invert px = X / (1 + kX), py = Y / (1 + kX).
+            val localX = px / (1f - 0.002f * px)
+            val localY = py * (1f + 0.002f * localX)
+            val u = (localX - rect[0]) / (rect[2] - rect[0])
+            val v = (localY - rect[1]) / (rect[3] - rect[1])
+            val expected = GradientReference.bilinear(corners[0],corners[1],corners[2],corners[3],u,v)
+            assertPixel(gpu.pixel(pixels,x,y),expected,"projective $x,$y",2)
+
+            val affineU = (px - xs[0]) / (xs[3] - xs[0])
+            val affineV = (py - ys[0]) / (ys[2] - ys[0])
+            val affine = GradientReference.bilinear(corners[0],corners[1],corners[2],corners[3],affineU,affineV)
+            if(abs(GradientReference.toByte(affine[1]) - GradientReference.toByte(expected[1])) > 2) differsFromAffine = true
+        }
+        assertTrue(differsFromAffine,"the projective case must differ from affine interpolation")
+    }
+
+    @Test
+    fun `outer projective then inner affine keeps quad and triangle local fields`() {
+        val gpu = harness()
+        val texture = gpu.texture(1,arrayOf(intArrayOf(255,255,255,255)))
+        val stack = ProjectiveStack()
+        try {
+            assertFalse(stack.enter(nestedPerspective),"a projective transform must not go to the pose")
+            assertFalse(stack.enter(nestedAffine),"an affine inside a projective must compose, not push")
+            val perspective = stack.current!!
+            val pose = Matrix4f()
+            checkQuadLocal(gpu,perspective,pose,::inverseProjectiveThenAffine,null,"projective outer quad")
+            checkQuadLocal(gpu,perspective,pose,::inverseProjectiveThenAffine,texture,"projective outer textured quad")
+            checkTriangleLocal(gpu,perspective,pose,::inverseProjectiveThenAffine,false,0,"projective outer triangles")
+            checkTriangleLocal(gpu,perspective,pose,::inverseProjectiveThenAffine,true,texture,"projective outer textured triangles")
+        } finally {
+            stack.exit()
+            stack.exit()
+            gpu.deleteTexture(texture)
+        }
+        assertNull(stack.current)
+    }
+
+    @Test
+    fun `outer affine then inner projective keeps quad and triangle local fields`() {
+        val gpu = harness()
+        val texture = gpu.texture(1,arrayOf(intArrayOf(255,255,255,255)))
+        val stack = ProjectiveStack()
+        try {
+            assertTrue(stack.enter(nestedAffine),"an affine outside a projective belongs in the pose")
+            val pose = Matrix4f().mul(nestedAffine.toPoseMatrix())
+            assertFalse(stack.enter(nestedPerspective),"a projective transform must not go to the pose")
+            val perspective = stack.current!!
+            checkQuadLocal(gpu,perspective,pose,::inverseAffineThenProjective,null,"affine outer quad")
+            checkQuadLocal(gpu,perspective,pose,::inverseAffineThenProjective,texture,"affine outer textured quad")
+            checkTriangleLocal(gpu,perspective,pose,::inverseAffineThenProjective,false,0,"affine outer triangles")
+            checkTriangleLocal(gpu,perspective,pose,::inverseAffineThenProjective,true,texture,"affine outer textured triangles")
+        } finally {
+            stack.exit()
+            stack.exit()
+            gpu.deleteTexture(texture)
+        }
+        assertNull(stack.current)
+    }
+
+    @Test
+    fun `rotation and shear keep the local field`() {
+        val gpu = harness()
+        val rect = floatArrayOf(12f,12f,76f,76f)
+        val matrix = Matrix4f().translate(20f,20f,0f).rotateZ(0.45f).scale(1.15f,0.9f,1f)
+        val corners = arrayOf(rgba(255,255,255,255),rgba(255,0,0,255),rgba(0,0,0,255),rgba(0,255,0,255))
+        val pixels = gpu.render(transparent) {
+            val mesh = GradientMesh()
+            PrimitiveEmit.quad(mesh,matrix,cornerXs(rect),cornerYs(rect),ones,
+                color(corners[0]),color(corners[1]),color(corners[2]),color(corners[3]))
+            gpu.draw(mesh)
+        }
+        val inverse = Matrix4f(matrix).invert()
+        val sample = Vector3f()
+        var checked = 0
+        // Pick screen pixels by transforming known interior local points, then evaluate the
+        // reference at the actual pixel centre.
+        for((localX,localY) in arrayOf(28f to 28f, 52f to 34f, 34f to 56f, 56f to 52f)) {
+            matrix.transformPosition(localX,localY,0f,sample)
+            val x = (sample.x - 0.5f).roundToInt().coerceIn(0,gpu.width - 1)
+            val y = (sample.y - 0.5f).roundToInt().coerceIn(0,gpu.height - 1)
+            inverse.transformPosition(x + 0.5f,y + 0.5f,0f,sample)
+            val u = (sample.x - rect[0]) / (rect[2] - rect[0])
+            val v = (sample.y - rect[1]) / (rect[3] - rect[1])
+            if(u < 0f || u > 1f || v < 0f || v > 1f) continue
+            checked++
+            val expected = GradientReference.bilinear(corners[0],corners[1],corners[2],corners[3],u,v)
+            assertPixel(gpu.pixel(pixels,x,y),expected,"rotated at $x,$y",2)
+        }
+        assertTrue(checked >= 3,"the rotation samples did not land inside the transformed quad")
+    }
+
+    @Test
+    fun `overlapping gradients composite in declared order`() {
+        val gpu = harness()
+        val bottom = rgba(0,0,200,255)
+        val top = rgba(255,0,0,128)
+        val bottomRect = floatArrayOf(10f,10f,80f,80f)
+        val topRect = floatArrayOf(30f,30f,100f,100f)
+
+        val forward = gpu.render(transparent) {
+            val mesh = GradientMesh()
+            PrimitiveEmit.quad(mesh,gpu.identity,cornerXs(bottomRect),cornerYs(bottomRect),ones,
+                color(bottom),color(bottom),color(bottom),color(bottom))
+            PrimitiveEmit.quad(mesh,gpu.identity,cornerXs(topRect),cornerYs(topRect),ones,
+                color(top),color(top),color(top),color(top))
+            gpu.draw(mesh)
+        }
+        val x = 50
+        val y = 50
+        val composite = GradientReference.over(
+            GradientReference.premultiply(top),
+            GradientReference.premultiply(bottom)
+        )
+        assertPixel(gpu.pixel(forward,x,y),composite,"forward overlap",2)
+
+        val reverse = gpu.render(transparent) {
+            val mesh = GradientMesh()
+            PrimitiveEmit.quad(mesh,gpu.identity,cornerXs(topRect),cornerYs(topRect),ones,
+                color(top),color(top),color(top),color(top))
+            PrimitiveEmit.quad(mesh,gpu.identity,cornerXs(bottomRect),cornerYs(bottomRect),ones,
+                color(bottom),color(bottom),color(bottom),color(bottom))
+            gpu.draw(mesh)
+        }
+        val reversedComposite = GradientReference.over(
+            GradientReference.premultiply(bottom),
+            GradientReference.premultiply(top)
+        )
+        assertPixel(gpu.pixel(reverse,x,y),reversedComposite,"reverse overlap",2)
+        assertTrue(
+            gpu.pixel(forward,x,y).zip(gpu.pixel(reverse,x,y)).any { (a,b) -> abs(a - b) > 8 },
+            "draw order must change the overlap"
+        )
+    }
+
+    @Test
+    fun `scissor limits coverage but does not restart the gradient`() {
+        val gpu = harness()
+        val rect = floatArrayOf(8f,8f,73f,73f)
+        val corners = arrayOf(rgba(255,255,255,255),rgba(255,0,0,255),rgba(0,0,0,255),rgba(0,0,0,255))
+        val pixels = gpu.render(transparent) {
+            GL11.glEnable(GL11.GL_SCISSOR_TEST)
+            // Screen y is top-down; GL's scissor origin is bottom-left.
+            GL11.glScissor(16,128 - 64,48,48)
+            try {
+                gpu.draw(quadMesh(gpu,rect,corners))
+            } finally {
+                GL11.glDisable(GL11.GL_SCISSOR_TEST)
+            }
+        }
+        val inside = 40 to 40
+        val uv = local(rect,inside.first,inside.second)
+        val expected = GradientReference.bilinear(corners[0],corners[1],corners[2],corners[3],uv[0],uv[1])
+        assertPixel(gpu.pixel(pixels,inside.first,inside.second),expected,"scissored gradient",2)
+        assertBytes(gpu.pixel(pixels,8,8),intArrayOf(0,0,0,0),"outside scissor",0)
+    }
+
+    @Test
+    fun `close releases native handles is idempotent and the pipeline recreates`() {
+        val gpu = harness()
+        val rect = floatArrayOf(8f,8f,73f,73f)
+        val corners = arrayOf(rgba(255,255,255,255),rgba(255,0,0,255),rgba(0,0,0,255),rgba(0,0,0,255))
+        gpu.render(transparent) { gpu.draw(quadMesh(gpu,rect,corners)) }
+        val program = GradientPipeline.programHandle
+        val array = GradientPipeline.vertexArrayHandle
+        val buffer = GradientPipeline.vertexBufferHandle
+        assertTrue(program != 0 && array != 0 && buffer != 0,"the first draw must initialise the pipeline")
+        assertTrue(GL20.glIsProgram(program),"program is a live GL name")
+        assertTrue(GL30.glIsVertexArray(array),"vertex array is a live GL name")
+        assertTrue(GL15.glIsBuffer(buffer),"vertex buffer is a live GL name")
+
+        GradientPipeline.close()
+        assertEquals(0,GradientPipeline.programHandle)
+        assertEquals(0,GradientPipeline.vertexArrayHandle)
+        assertEquals(0,GradientPipeline.vertexBufferHandle)
+        assertFalse(GL20.glIsProgram(program),"close must delete the program")
+        assertFalse(GL30.glIsVertexArray(array),"close must delete the vertex array")
+        assertFalse(GL15.glIsBuffer(buffer),"close must delete the vertex buffer")
+        GradientPipeline.close() // idempotent: no second deletion or failure
+
+        val pixels = gpu.render(transparent) { gpu.draw(quadMesh(gpu,rect,corners)) }
+        val uv = local(rect,40,40)
+        assertPixel(
+            gpu.pixel(pixels,40,40),
+            GradientReference.bilinear(corners[0],corners[1],corners[2],corners[3],uv[0],uv[1]),
+            "recreated pipeline",2
+        )
+        assertTrue(GradientPipeline.programHandle != 0,"the next draw must rebuild the program")
+    }
+
+    @Test
+    fun `failed initialization deletes partial resources and the next draw recovers`() {
+        val gpu = harness()
+        GradientPipeline.close()
+        assertFailsWith<IllegalStateException>("a bad shader must fail") {
+            GradientPipeline.initialize("#version 150\nvoid main(){}\n","not a shader")
+        }
+        assertEquals(0,GradientPipeline.programHandle,"compile failure must leave no program")
+        assertEquals(0,GradientPipeline.vertexArrayHandle,"compile failure must leave no vertex array")
+        assertEquals(0,GradientPipeline.vertexBufferHandle,"compile failure must leave no vertex buffer")
+
+        assertFailsWith<IllegalStateException>("an interface mismatch must fail to link") {
+            GradientPipeline.initialize(
+                "#version 150\nout vec4 v;\nvoid main(){v=vec4(1.0);gl_Position=vec4(0.0);}\n",
+                "#version 150\nin vec2 v;\nout vec4 c;\nvoid main(){c=vec4(v,0.0,1.0);}\n",
+            )
+        }
+        assertEquals(0,GradientPipeline.programHandle,"link failure must delete the program")
+        assertEquals(0,GradientPipeline.vertexArrayHandle)
+        assertEquals(0,GradientPipeline.vertexBufferHandle)
+
+        assertFailsWith<IllegalStateException>("missing uniforms must fail the check") {
+            GradientPipeline.initialize(
+                "#version 150\nin vec3 aPosition;\nvoid main(){gl_Position=vec4(aPosition,1.0);}\n",
+                "#version 150\nout vec4 c;\nvoid main(){c=vec4(1.0);}\n",
+            )
+        }
+        assertEquals(0,GradientPipeline.programHandle,"uniform failure must delete the program")
+        assertEquals(0,GradientPipeline.vertexArrayHandle)
+        assertEquals(0,GradientPipeline.vertexBufferHandle)
+
+        val rect = floatArrayOf(8f,8f,73f,73f)
+        val corners = arrayOf(rgba(255,255,255,255),rgba(255,0,0,255),rgba(0,0,0,255),rgba(0,0,0,255))
+        val pixels = gpu.render(transparent) { gpu.draw(quadMesh(gpu,rect,corners)) }
+        val uv = local(rect,40,40)
+        assertPixel(
+            gpu.pixel(pixels,40,40),
+            GradientReference.bilinear(corners[0],corners[1],corners[2],corners[3],uv[0],uv[1]),
+            "recovered after failed initialisation",2
+        )
+    }
+
+    @Test
+    fun `drawing restores program vao buffer texture and render state`() {
+        val gpu = harness()
+        val sentinelTexture = gpu.texture(1,arrayOf(intArrayOf(1,2,3,255)))
+        val otherTexture = gpu.texture(1,arrayOf(intArrayOf(4,5,6,255)))
+        val sentinelVao = GL30.glGenVertexArrays()
+        val sentinelBuffer = GL15.glGenBuffers()
+        val dummyProgram = gpu.dummyProgram()
+        try {
+            GL30.glBindVertexArray(sentinelVao)
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,sentinelBuffer)
+            GL20.glUseProgram(dummyProgram)
+            GL13.glActiveTexture(GL13.GL_TEXTURE1)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,otherTexture)
+            GL13.glActiveTexture(GL13.GL_TEXTURE0)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,sentinelTexture)
+            GL11.glDisable(GL11.GL_BLEND)
+            GL11.glEnable(GL11.GL_DEPTH_TEST)
+            GL11.glEnable(GL11.GL_CULL_FACE)
+            GL11.glEnable(GL30.GL_FRAMEBUFFER_SRGB)
+            GL14.glBlendFuncSeparate(GL11.GL_SRC_ALPHA,GL11.GL_ONE_MINUS_SRC_ALPHA,GL11.GL_ONE,GL11.GL_ZERO)
+            // Leave the active unit non-default: the draw activates unit 0 internally and must
+            // restore the *previous* active unit, not assume it started at TEXTURE0.
+            GL13.glActiveTexture(GL13.GL_TEXTURE1)
+
+            gpu.render(transparent) {
+                gpu.draw(gpu.texturedQuad(floatArrayOf(0f,0f,16f,16f),0f,1f,0f,1f,
+                    arrayOf(rgba(255,255,255,255),rgba(255,255,255,255),rgba(255,255,255,255),rgba(255,255,255,255))),
+                    sentinelTexture)
+            }
+
+            assertEquals(dummyProgram,GL11.glGetInteger(GL20.GL_CURRENT_PROGRAM),"program")
+            assertEquals(sentinelVao,GL11.glGetInteger(GL30.GL_VERTEX_ARRAY_BINDING),"vao")
+            assertEquals(sentinelBuffer,GL11.glGetInteger(GL15.GL_ARRAY_BUFFER_BINDING),"array buffer")
+            assertEquals(GL13.GL_TEXTURE1,GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE),"active texture")
+            GL13.glActiveTexture(GL13.GL_TEXTURE0)
+            assertEquals(sentinelTexture,GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D),"texture unit 0")
+            GL13.glActiveTexture(GL13.GL_TEXTURE1)
+            assertEquals(otherTexture,GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D),"texture unit 1")
+            // Leave the context in its usual unit for the cleanup below.
+            GL13.glActiveTexture(GL13.GL_TEXTURE0)
+            assertTrue(!GL11.glIsEnabled(GL11.GL_BLEND),"blend")
+            assertTrue(GL11.glIsEnabled(GL11.GL_DEPTH_TEST),"depth")
+            assertTrue(GL11.glIsEnabled(GL11.GL_CULL_FACE),"cull")
+            assertTrue(GL11.glIsEnabled(GL30.GL_FRAMEBUFFER_SRGB),"sRGB")
+            assertEquals(GL11.GL_SRC_ALPHA,GL11.glGetInteger(GL14.GL_BLEND_SRC_RGB),"blend src rgb")
+            assertEquals(GL11.GL_ONE,GL11.glGetInteger(GL14.GL_BLEND_SRC_ALPHA),"blend src alpha")
+            assertEquals(GL11.GL_ZERO,GL11.glGetInteger(GL14.GL_BLEND_DST_ALPHA),"blend dst alpha")
+        } finally {
+            GL13.glActiveTexture(GL13.GL_TEXTURE0)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+            GL13.glActiveTexture(GL13.GL_TEXTURE1)
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+            GL13.glActiveTexture(GL13.GL_TEXTURE0)
+            GL20.glUseProgram(0)
+            GL30.glBindVertexArray(0)
+            GL15.glBindBuffer(GL15.GL_ARRAY_BUFFER,0)
+            GL11.glEnable(GL11.GL_BLEND)
+            GL11.glDisable(GL11.GL_DEPTH_TEST)
+            GL11.glDisable(GL11.GL_CULL_FACE)
+            GL11.glDisable(GL30.GL_FRAMEBUFFER_SRGB)
+            GL14.glBlendFuncSeparate(GL11.GL_SRC_ALPHA,GL11.GL_ONE_MINUS_SRC_ALPHA,GL11.GL_ONE,GL11.GL_ZERO)
+            GL30.glDeleteVertexArrays(sentinelVao)
+            GL15.glDeleteBuffers(sentinelBuffer)
+            GL20.glDeleteProgram(dummyProgram)
+            gpu.deleteTexture(sentinelTexture)
+            gpu.deleteTexture(otherTexture)
+        }
+    }
+
+    @Test
+    fun `color modulator applies as a straight tint`() {
+        val gpu = harness()
+        val rect = floatArrayOf(8f,8f,73f,73f)
+        val red = rgba(255,0,0,255)
+        val modulator = floatArrayOf(0.5f,0.5f,0.5f,0.5f)
+        val pixels = gpu.render(transparent) {
+            gpu.draw(quadMesh(gpu,rect,arrayOf(red,red,red,red)),modulator = modulator)
+        }
+        val expected = GradientReference.modulate(GradientReference.premultiply(red),modulator)
+        assertPixel(gpu.pixel(pixels,40,40),expected,"modulated red",2)
+        assertBytes(gpu.pixel(pixels,40,40),intArrayOf(64,0,0,128),"modulated red bytes",2)
+    }
+
+    // ---- helpers -------------------------------------------------------------------------
+
+    private fun quadMesh(gpu: GpuHarness, rect: FloatArray, corners: Array<FloatArray>): GradientMesh {
+        val mesh = GradientMesh()
+        PrimitiveEmit.quad(
+            mesh,gpu.identity,cornerXs(rect),cornerYs(rect),ones,
+            color(corners[0]),color(corners[1]),color(corners[2]),color(corners[3])
+        )
+        return mesh
+    }
+
+    /**
+     * Renders a quad whose corners went through the production [PrimitiveGeometry] projection
+     * and checks the original-local bilinear field at interior pixel centres.
+     */
+    private fun checkQuadLocal(
+        gpu: GpuHarness,
+        perspective: ProjectiveTransform,
+        pose: Matrix4f,
+        inverse: (Float,Float) -> FloatArray,
+        texture: Int?,
+        label: String,
+    ) {
+        val rect = nestedRect
+        val corners = nestedCorners
+        val xs = FloatArray(4)
+        val ys = FloatArray(4)
+        val ws = FloatArray(4)
+        assertTrue(
+            PrimitiveGeometry.projectQuad(rect[0],rect[1],rect[2],rect[3],pose,perspective,xs,ys,ws),
+            "$label: a positive-w quad must project"
+        )
+        val mesh = GradientMesh()
+        if(texture == null) {
+            PrimitiveEmit.quad(mesh,gpu.identity,xs,ys,ws,
+                color(corners[0]),color(corners[1]),color(corners[2]),color(corners[3]))
+        } else {
+            PrimitiveEmit.texturedQuad(mesh,gpu.identity,xs,ys,ws,0f,1f,0f,1f,
+                color(corners[0]),color(corners[1]),color(corners[2]),color(corners[3]))
+        }
+        val pixels = gpu.render(transparent) { gpu.draw(mesh,texture ?: 0) }
+        var checked = 0
+        for((localX,localY) in nestedQuadSamples) {
+            val screen = projectScreen(perspective,pose,localX,localY)
+            val x = (screen[0] - 0.5f).roundToInt().coerceIn(0,gpu.width - 1)
+            val y = (screen[1] - 0.5f).roundToInt().coerceIn(0,gpu.height - 1)
+            val local = inverse(x + 0.5f,y + 0.5f)
+            val u = (local[0] - rect[0]) / (rect[2] - rect[0])
+            val v = (local[1] - rect[1]) / (rect[3] - rect[1])
+            if(u < 0f || u > 1f || v < 0f || v > 1f) continue
+            checked++
+            val expected = GradientReference.bilinear(corners[0],corners[1],corners[2],corners[3],u,v)
+            assertPixel(gpu.pixel(pixels,x,y),expected,"$label at $x,$y",2)
+        }
+        assertTrue(checked >= 3,"$label: only $checked nested quad samples landed inside the surface")
+    }
+
+    /** The triangle counterpart of [checkQuadLocal], through the production triangle emitter. */
+    private fun checkTriangleLocal(
+        gpu: GpuHarness,
+        perspective: ProjectiveTransform,
+        pose: Matrix4f,
+        inverse: (Float,Float) -> FloatArray,
+        textured: Boolean,
+        texture: Int,
+        label: String,
+    ) {
+        val rect = nestedRect
+        val localTriangle = floatArrayOf(rect[0],rect[1], rect[2],rect[1], rect[0],rect[3])
+        val vertices = MeasureArray(if(textured) 12 else 6)
+        for(i in 0 until 3) {
+            val x = localTriangle[i * 2]
+            val y = localTriangle[i * 2 + 1]
+            vertices[i * (if(textured) 4 else 2)] = x.px
+            vertices[i * (if(textured) 4 else 2) + 1] = y.px
+            if(textured) {
+                vertices[i * 4 + 2] = (i * 0.25f).px
+                vertices[i * 4 + 3] = (0.75f - i * 0.25f).px
+            }
+        }
+        val colors = ColorArray(3)
+        colors[0] = Color(255,0,0,255)
+        colors[1] = Color(0,255,0,255)
+        colors[2] = Color(0,0,255,128)
+        val mesh = GradientMesh()
+        assertTrue(
+            PrimitiveEmit.triangles(mesh,pose,vertices,colors,textured,1f,1f,perspective),
+            "$label: a positive-w list must project"
+        )
+        val pixels = gpu.render(transparent) { gpu.draw(mesh,texture) }
+        var checked = 0
+        for((localX,localY) in nestedTriangleSamples) {
+            val screen = projectScreen(perspective,pose,localX,localY)
+            val x = (screen[0] - 0.5f).roundToInt().coerceIn(0,gpu.width - 1)
+            val y = (screen[1] - 0.5f).roundToInt().coerceIn(0,gpu.height - 1)
+            val local = inverse(x + 0.5f,y + 0.5f)
+            val weights = barycentric(localTriangle,local[0],local[1])
+            if(weights.any { it < -0.01f }) continue
+            checked++
+            val premultiplied = arrayOf(
+                GradientReference.premultiply(rgba(255,0,0,255)),
+                GradientReference.premultiply(rgba(0,255,0,255)),
+                GradientReference.premultiply(rgba(0,0,255,128)),
+            )
+            var expected = FloatArray(4) { channel ->
+                premultiplied[0][channel] * weights[0] +
+                    premultiplied[1][channel] * weights[1] +
+                    premultiplied[2][channel] * weights[2]
+            }
+            if(textured) expected = GradientReference.textured(expected,rgba(255,255,255,255))
+            assertPixel(gpu.pixel(pixels,x,y),expected,"$label at $x,$y",2)
+        }
+        assertTrue(checked >= 3,"$label: only $checked nested triangle samples landed inside the surface")
+    }
+
+    private fun projectScreen(perspective: ProjectiveTransform, pose: Matrix4f, x: Float, y: Float): FloatArray {
+        val point = FloatArray(3)
+        assertTrue(perspective.project(x,y,point),"a nested sample must stay in front of the eye")
+        return floatArrayOf(
+            pose.m00() * point[0] + pose.m10() * point[1] + pose.m30(),
+            pose.m01() * point[0] + pose.m11() * point[1] + pose.m31(),
+        )
+    }
+
+    /** Inverse of `projective(affine(x))` for [nestedPerspective]/[nestedAffine]. */
+    private fun inverseProjectiveThenAffine(x: Float, y: Float): FloatArray {
+        val denominator = 1f - NESTED_PERSISTENCE * x
+        return floatArrayOf(
+            (x / denominator - NESTED_SHIFT_X) / NESTED_SCALE,
+            (y / denominator - NESTED_SHIFT_Y) / NESTED_SCALE,
+        )
+    }
+
+    /** Inverse of `affine(projective(x))` for [nestedPerspective]/[nestedAffine]. */
+    private fun inverseAffineThenProjective(x: Float, y: Float): FloatArray {
+        val px = (x - NESTED_SHIFT_X) / NESTED_SCALE
+        val py = (y - NESTED_SHIFT_Y) / NESTED_SCALE
+        val denominator = 1f - NESTED_PERSISTENCE * px
+        return floatArrayOf(px / denominator, py / denominator)
+    }
+
+    private fun color(rgba: FloatArray): Color = Color(
+        GradientReference.toByte(rgba[0]),
+        GradientReference.toByte(rgba[1]),
+        GradientReference.toByte(rgba[2]),
+        GradientReference.toByte(rgba[3])
+    )
+
+    private fun cornerXs(rect: FloatArray) = floatArrayOf(rect[0],rect[2],rect[0],rect[2])
+
+    private fun cornerYs(rect: FloatArray) = floatArrayOf(rect[1],rect[1],rect[3],rect[3])
+
+    private fun local(rect: FloatArray, x: Int, y: Int): FloatArray = floatArrayOf(
+        (x + 0.5f - rect[0]) / (rect[2] - rect[0]),
+        (y + 0.5f - rect[1]) / (rect[3] - rect[1])
+    )
+
+    private fun rgba(r: Int, g: Int, b: Int, a: Int) = GradientReference.rgba(r,g,b,a)
+
+    private fun clear(r: Int, g: Int, b: Int, a: Int) = intArrayOf(r,g,b,a)
+
+    private fun assertQuadPixel(
+        gpu: GpuHarness,
+        pixels: IntArray,
+        rect: FloatArray,
+        corners: Array<FloatArray>,
+        x: Int,
+        y: Int,
+        label: String,
+    ) {
+        val uv = local(rect,x,y)
+        val expected = GradientReference.bilinear(corners[0],corners[1],corners[2],corners[3],uv[0],uv[1])
+        assertPixel(gpu.pixel(pixels,x,y),expected,"$label at $x,$y")
+    }
+
+    private fun assertPixel(actual: IntArray, expected: FloatArray, label: String, tolerance: Int = 2) {
+        val bytes = IntArray(4) { GradientReference.toByte(expected[it]) }
+        assertBytes(actual,bytes,label,tolerance)
+    }
+
+    private fun assertBytes(actual: IntArray, expected: IntArray, label: String, tolerance: Int) {
+        for(channel in 0..3) {
+            assertTrue(
+                abs(actual[channel] - expected[channel]) <= tolerance,
+                "$label: channel $channel expected ${expected[channel]} but was ${actual[channel]} (${actual.toList()})"
+            )
+        }
+    }
+
+    private fun barycentric(triangle: FloatArray, x: Float, y: Float): FloatArray {
+        val ax = triangle[0]; val ay = triangle[1]
+        val bx = triangle[2]; val by = triangle[3]
+        val cx = triangle[4]; val cy = triangle[5]
+        val denominator = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        val wa = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / denominator
+        val wb = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / denominator
+        return floatArrayOf(wa,wb,1f - wa - wb)
+    }
+
+    /** Nearest-neighbour texel lookup used by the independent reference. */
+    private fun texel(texels: Array<IntArray>, size: Int, u: Float, v: Float, repeat: Boolean): FloatArray {
+        var tx = floor(u * size).toInt()
+        var ty = floor(v * size).toInt()
+        tx = if(repeat) Math.floorMod(tx,size) else tx.coerceIn(0,size - 1)
+        ty = if(repeat) Math.floorMod(ty,size) else ty.coerceIn(0,size - 1)
+        val packed = texels[ty * size + tx]
+        return rgba(packed[0],packed[1],packed[2],packed[3])
+    }
+
+    private companion object {
+        val transparent = intArrayOf(0,0,0,0)
+        val ones = floatArrayOf(1f,1f,1f,1f)
+
+        /** `projective` is `px = x / (1 + 0.002 x)`; `affine` is scale 0.8 then shift (6, 4). */
+        const val NESTED_PERSISTENCE = 0.002f
+        const val NESTED_SCALE = 0.8f
+        const val NESTED_SHIFT_X = 6f
+        const val NESTED_SHIFT_Y = 4f
+        val nestedPerspective = ProjectiveTransform(1f,0f,0f, 0f,1f,0f, NESTED_PERSISTENCE,0f,1f)
+        val nestedAffine = ProjectiveTransform(
+            NESTED_SCALE,0f,NESTED_SHIFT_X,
+            0f,NESTED_SCALE,NESTED_SHIFT_Y,
+            0f,0f,1f,
+        )
+        val nestedRect = floatArrayOf(20f,20f,100f,100f)
+        val nestedCorners = arrayOf(
+            GradientReference.rgba(255,255,255,255),
+            GradientReference.rgba(255,0,0,255),
+            GradientReference.rgba(0,0,0,255),
+            GradientReference.rgba(0,0,255,0),
+        )
+        val nestedQuadSamples = arrayOf(35f to 35f, 60f to 45f, 45f to 65f, 70f to 60f, 30f to 70f)
+        val nestedTriangleSamples = arrayOf(30f to 30f, 55f to 35f, 35f to 55f, 45f to 45f)
+        var harness: GpuHarness? = null
+
+        @JvmStatic
+        @AfterAll
+        fun closeContext() {
+            harness?.close()
+            harness = null
+        }
+
+        @Synchronized
+        fun harness(): GpuHarness {
+            harness?.let { return it }
+            val created = GpuHarness()
+            harness = created
+            return created
+        }
+    }
+}
+
+/**
+ * The hidden GLFW context and the offscreen framebuffer every GPU case draws into.
+ *
+ * GLFW is initialised with `GLFW_VISIBLE = GLFW_FALSE` before `glfwCreateWindow`, and the window
+ * is never shown. Any failure to create the context is thrown with the driver's error text: a
+ * missing context must fail the check, not skip it.
+ */
+private class GpuHarness {
+    val width = 128
+    val height = 128
+    val identity = Matrix4f()
+    private val window: Long
+    private val framebuffer: Int
+    private val color: Int
+    private val ortho: Matrix4f
+    private val readBuffer: ByteBuffer
+
+    init {
+        if(!GLFW.glfwInit()) throw AssertionError("GLFW could not initialise: ${glfwError()}")
+        GLFW.glfwDefaultWindowHints()
+        GLFW.glfwWindowHint(GLFW.GLFW_VISIBLE,GLFW.GLFW_FALSE)
+        GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MAJOR,3)
+        GLFW.glfwWindowHint(GLFW.GLFW_CONTEXT_VERSION_MINOR,2)
+        GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_PROFILE,GLFW.GLFW_OPENGL_CORE_PROFILE)
+        GLFW.glfwWindowHint(GLFW.GLFW_OPENGL_FORWARD_COMPAT,GLFW.GLFW_TRUE)
+        val created = GLFW.glfwCreateWindow(16,16,"kotlinmcui gradient conformance",0L,0L)
+        if(created == 0L) throw AssertionError("GLFW could not create a hidden window: ${glfwError()}")
+        window = created
+        GLFW.glfwMakeContextCurrent(window)
+        GL.createCapabilities()
+        if(!GL.getCapabilities().OpenGL32) throw AssertionError("OpenGL 3.2 is required: ${GL11.glGetString(GL11.GL_VERSION)}")
+        println(
+            "GRADIENT GPU CONTEXT vendor=${GL11.glGetString(GL11.GL_VENDOR)} " +
+                "renderer=${GL11.glGetString(GL11.GL_RENDERER)} version=${GL11.glGetString(GL11.GL_VERSION)}"
+        )
+
+        color = GL11.glGenTextures()
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,color)
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,GL11.GL_RGBA8,width,height,0,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,null as ByteBuffer?)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MIN_FILTER,GL11.GL_NEAREST)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MAG_FILTER,GL11.GL_NEAREST)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+
+        framebuffer = GL30.glGenFramebuffers()
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,framebuffer)
+        GL30.glFramebufferTexture2D(GL30.GL_FRAMEBUFFER,GL30.GL_COLOR_ATTACHMENT0,GL11.GL_TEXTURE_2D,color,0)
+        val status = GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER)
+        check(status == GL30.GL_FRAMEBUFFER_COMPLETE) { "the gradient framebuffer is incomplete: 0x${Integer.toHexString(status)}" }
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,0)
+
+        ortho = Matrix4f().setOrtho(0f,width.toFloat(),height.toFloat(),0f,-1f,1f)
+        readBuffer = BufferUtils.createByteBuffer(width * height * 4)
+    }
+
+    /**
+     * Clears to [clear] (straight RGBA bytes) and returns a copy of the framebuffer contents.
+     *
+     * The copy matters: several cases compare two renders, and the read buffer is reused.
+     */
+    fun render(clear: IntArray, draw: () -> Unit): IntArray {
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,framebuffer)
+        GL11.glViewport(0,0,width,height)
+        GL11.glDisable(GL11.GL_SCISSOR_TEST)
+        // The framebuffer stores premultiplied values, so a straight backdrop with alpha < 1 has
+        // to be premultiplied before glClearColor writes it: clearing with (200,100,50,128)
+        // writes (100,50,25,128), not (200,100,50,128).
+        val alpha = clear[3] / 255f
+        GL11.glClearColor(clear[0] / 255f * alpha,clear[1] / 255f * alpha,clear[2] / 255f * alpha,alpha)
+        GL11.glClear(GL11.GL_COLOR_BUFFER_BIT)
+        draw()
+        GL11.glFinish()
+        readBuffer.clear()
+        GL11.glReadPixels(0,0,width,height,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,readBuffer)
+        GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,0)
+        return IntArray(width * height * 4) { readBuffer.get(it).toInt() and 255 }
+    }
+
+    fun draw(mesh: GradientMesh, texture: Int = 0, modulator: FloatArray = whiteModulator) {
+        GradientPipeline.draw(ortho,mesh,texture,modulator)
+    }
+
+    private val whiteModulator = floatArrayOf(1f,1f,1f,1f)
+
+    fun texturedQuad(
+        rect: FloatArray,
+        u0: Float,
+        u1: Float,
+        v0: Float,
+        v1: Float,
+        corners: Array<FloatArray>,
+    ): GradientMesh {
+        val mesh = GradientMesh()
+        PrimitiveEmit.texturedQuad(
+            mesh,identity,
+            floatArrayOf(rect[0],rect[2],rect[0],rect[2]),
+            floatArrayOf(rect[1],rect[1],rect[3],rect[3]),
+            floatArrayOf(1f,1f,1f,1f),
+            u0,u1,v0,v1,
+            Color(GradientReference.toByte(corners[0][0]),GradientReference.toByte(corners[0][1]),
+                GradientReference.toByte(corners[0][2]),GradientReference.toByte(corners[0][3])),
+            Color(GradientReference.toByte(corners[1][0]),GradientReference.toByte(corners[1][1]),
+                GradientReference.toByte(corners[1][2]),GradientReference.toByte(corners[1][3])),
+            Color(GradientReference.toByte(corners[2][0]),GradientReference.toByte(corners[2][1]),
+                GradientReference.toByte(corners[2][2]),GradientReference.toByte(corners[2][3])),
+            Color(GradientReference.toByte(corners[3][0]),GradientReference.toByte(corners[3][1]),
+                GradientReference.toByte(corners[3][2]),GradientReference.toByte(corners[3][3])),
+        )
+        return mesh
+    }
+
+    /** Reads a pixel with a top-left screen origin. */
+    fun pixel(buffer: IntArray, x: Int, y: Int): IntArray {
+        val at = ((height - 1 - y) * width + x) * 4
+        return intArrayOf(buffer[at],buffer[at + 1],buffer[at + 2],buffer[at + 3])
+    }
+
+    fun texture(size: Int, texels: Array<IntArray>): Int {
+        check(texels.size == size * size) { "expected ${size * size} texels, got ${texels.size}" }
+        val data = BufferUtils.createByteBuffer(size * size * 4)
+        for(texel in texels) {
+            data.put(texel[0].toByte())
+            data.put(texel[1].toByte())
+            data.put(texel[2].toByte())
+            data.put(texel[3].toByte())
+        }
+        data.flip()
+        val id = GL11.glGenTextures()
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,id)
+        GL11.glTexImage2D(GL11.GL_TEXTURE_2D,0,GL11.GL_RGBA8,size,size,0,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,data)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MIN_FILTER,GL11.GL_NEAREST)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_MAG_FILTER,GL11.GL_NEAREST)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_S,GL11.GL_REPEAT)
+        GL11.glTexParameteri(GL11.GL_TEXTURE_2D,GL11.GL_TEXTURE_WRAP_T,GL11.GL_REPEAT)
+        GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+        return id
+    }
+
+    fun deleteTexture(id: Int) {
+        GL11.glDeleteTextures(id)
+    }
+
+    fun dummyProgram(): Int {
+        val vertex = shader(GL20.GL_VERTEX_SHADER,"#version 150\nin vec3 p;\nvoid main(){gl_Position=vec4(p,1.0);}\n")
+        val fragment = shader(GL20.GL_FRAGMENT_SHADER,"#version 150\nout vec4 c;\nvoid main(){c=vec4(1.0);}\n")
+        val program = GL20.glCreateProgram()
+        GL20.glAttachShader(program,vertex)
+        GL20.glAttachShader(program,fragment)
+        GL20.glLinkProgram(program)
+        check(GL20.glGetProgrami(program,GL20.GL_LINK_STATUS) != 0) { GL20.glGetProgramInfoLog(program) }
+        return program
+    }
+
+    private fun shader(type: Int, source: String): Int {
+        val shader = GL20.glCreateShader(type)
+        GL20.glShaderSource(shader,source)
+        GL20.glCompileShader(shader)
+        check(GL20.glGetShaderi(shader,GL20.GL_COMPILE_STATUS) != 0) { GL20.glGetShaderInfoLog(shader) }
+        return shader
+    }
+
+    fun close() {
+        // The pipeline keeps static GL names; release them while this context is still current
+        // and before the window (and with it the context) is destroyed.
+        GradientPipeline.close()
+        GL30.glDeleteFramebuffers(framebuffer)
+        GL11.glDeleteTextures(color)
+        GLFW.glfwDestroyWindow(window)
+        GLFW.glfwTerminate()
+    }
+
+    private fun glfwError(): String = MemoryStack.stackPush().use { stack ->
+        val description = stack.mallocPointer(1)
+        val code = GLFW.glfwGetError(description)
+        val text = if(description[0] == 0L) "no description" else MemoryUtil.memUTF8(description[0])
+        "code $code: $text"
+    }
+}

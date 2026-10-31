@@ -1,6 +1,7 @@
 package io.github.u2894638479.kotlinmcuibackend.mixin;
 
 import com.mojang.blaze3d.platform.Window;
+import io.github.u2894638479.kotlinmcuibackend.GradientPipeline;
 import io.github.u2894638479.kotlinmcuibackend.Input;
 import io.github.u2894638479.kotlinmcuibackend.Root;
 import io.github.u2894638479.kotlinmcuibackend.Utils;
@@ -20,6 +21,13 @@ public class MinecraftMixin {
     @Shadow
     @Final
     private Window window;
+
+    @Inject(method = "close", at = @At("HEAD"))
+    void kotlinmcuibackend$closeGradientPipeline(CallbackInfo ci) {
+        // Minecraft.close() destroys the window and its GL context; delete our program, VAO and
+        // buffer first, on the render thread, so a context teardown cannot strand these names.
+        GradientPipeline.INSTANCE.close();
+    }
 
     @Inject(method = "<init>", at = @At("RETURN"))
     void kotlinmcuibackend$registerEventCallbacks(GameConfig gameConfig, CallbackInfo ci) {

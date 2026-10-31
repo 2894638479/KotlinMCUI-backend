@@ -127,7 +127,34 @@ kotlin {
 }
 
 tasks.test {
-    useJUnitPlatform()
+    // The GPU conformance test needs a live GL context and runs in its own task below. Keeping it
+    // out of `test` is what lets the ordinary JVM suite stay headless and portable.
+    useJUnitPlatform { excludeTags("gpu") }
+}
+
+/**
+ * The real-OpenGL conformance task.
+ *
+ * It is a separate [Test] task because it creates a hidden GLFW context and compiles the actual
+ * production shader; `test` must stay runnable on a machine without a display. The LWJGL natives
+ * come from Loom's own `minecraftNatives` configuration, so the build script has no machine path
+ * and no second copy of the loader version.
+ */
+tasks.register<Test>("testGradientGpu") {
+    group = "verification"
+    description = "Runs the gradient pixel conformance tests against a hidden OpenGL context."
+    useJUnitPlatform { includeTags("gpu") }
+    testClassesDirs = sourceSets["test"].output.classesDirs
+    classpath = sourceSets["test"].runtimeClasspath + configurations["minecraftNatives"]
+    systemProperty("java.awt.headless","true")
+    maxParallelForks = 1
+    reports.junitXml.outputLocation = layout.buildDirectory.dir("test-results/testGradientGpu")
+    reports.html.outputLocation = layout.buildDirectory.dir("reports/tests/testGradientGpu")
+    binaryResultsDirectory.set(layout.buildDirectory.dir("test-results/testGradientGpu/binary"))
+    testLogging {
+        events("passed","failed","skipped")
+        showStandardStreams = true
+    }
 }
 
 tasks.register<JavaExec>("benchmarkDrawOrder") {

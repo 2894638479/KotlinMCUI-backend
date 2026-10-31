@@ -1,11 +1,7 @@
 package io.github.u2894638479.kotlinmcuibackend
 
 import com.mojang.blaze3d.systems.RenderSystem
-import com.mojang.blaze3d.vertex.BufferUploader
-import com.mojang.blaze3d.vertex.DefaultVertexFormat
-import com.mojang.blaze3d.vertex.Tesselator
 import com.mojang.blaze3d.vertex.VertexConsumer
-import com.mojang.blaze3d.vertex.VertexFormat
 import io.github.u2894638479.kotlinmcui.backend.DslRootRenderer
 import io.github.u2894638479.kotlinmcui.backend.fillRect
 import io.github.u2894638479.kotlinmcui.context.DslScaleContext
@@ -28,13 +24,14 @@ import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.font.glyphs.BakedGlyph
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.tooltip.TooltipRenderUtil
-import net.minecraft.client.renderer.GameRenderer
 import net.minecraft.client.renderer.LightTexture
 import net.minecraft.client.renderer.RenderType
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.world.item.enchantment.Enchantments
 import org.joml.Matrix4f
+import org.lwjgl.opengl.GL11
+import org.lwjgl.opengl.GL13
 import kotlin.math.roundToInt
 
 /** The drawing kinds a batch boundary has to distinguish: mc gives each its own render type. */
@@ -265,6 +262,23 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     private var vLightU = IntArray(512)
     private var vLightV = IntArray(512)
 
+    /**
+     * The gradient payload of a vertex, frozen when the primitive call returns.
+     *
+     * `vGradU/V` are the quad's local coordinate and `vGradW` the corner's original homogeneous
+     * weight (1 for an affine pose). `vC0..vC3` are the four straight corner colours of the quad,
+     * or the single vertex colour of a triangle; `vMode` says which shape and whether it is
+     * textured. Text vertices leave these at their defaults and never enter this pipeline.
+     */
+    private var vGradU = FloatArray(512)
+    private var vGradV = FloatArray(512)
+    private var vGradW = FloatArray(512)
+    private var vC0 = IntArray(512)
+    private var vC1 = IntArray(512)
+    private var vC2 = IntArray(512)
+    private var vC3 = IntArray(512)
+    private var vMode = IntArray(512)
+
     /** The sort's output and whatever it needs to get there; all reused, so a frame allocates none. */
     private var orderIdx = IntArray(64)
     private val drawOrder = DrawOrder()
@@ -287,7 +301,13 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     /** A quad's four corners in `(lt, rt, lb, rb)` order, and one projected point. Both reused. */
     private val cornerX = FloatArray(4)
     private val cornerY = FloatArray(4)
-    private val projectedPoint = FloatArray(2)
+    private val cornerW = FloatArray(4)
+    private val affineW = floatArrayOf(1f,1f,1f,1f)
+
+    /** The packed payload for one replay batch, a scratch for one immediate fallback, and one mvp. */
+    private val batchMesh = GradientMesh()
+    private val immediateMesh = GradientMesh()
+    private val modelViewProjection = Matrix4f()
 
     /** Validated primitive arguments, reused so a call writes no temporary float array. */
     private val primitive = PrimitiveSnapshot()
@@ -300,6 +320,67 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     }
 
     private fun appendVertex(x: Float, y: Float, z: Float, color: Int, u: Float, v: Float, lightU: Int, lightV: Int) {
+        val i = reserveVertex()
+        vx[i] = x
+        vy[i] = y
+        vz[i] = z
+        vColor[i] = color
+        vu[i] = u
+        vv[i] = v
+        vLightU[i] = lightU
+        vLightV[i] = lightV
+        noteBounds(x,y)
+    }
+
+    /**
+     * Appends one gradient vertex.
+     *
+     * The values are copied now; the caller may rewrite its arrays and holders as soon as the
+     * primitive call returns. [gradientW] is the corner's original homogeneous weight, and
+     * [c0]..[c3] are straight encoded RGBA - the program premultiplies them where they are used.
+     */
+    private fun appendGradientVertex(
+        x: Float,
+        y: Float,
+        z: Float,
+        gradientU: Float,
+        gradientV: Float,
+        gradientW: Float,
+        c0: Color,
+        c1: Color,
+        c2: Color,
+        c3: Color,
+        textureU: Float,
+        textureV: Float,
+        mode: Int,
+    ) {
+        val i = reserveVertex()
+        vx[i] = x
+        vy[i] = y
+        vz[i] = z
+        vGradU[i] = gradientU
+        vGradV[i] = gradientV
+        vGradW[i] = gradientW
+        vC0[i] = c0.rgbaInt
+        vC1[i] = c1.rgbaInt
+        vC2[i] = c2.rgbaInt
+        vC3[i] = c3.rgbaInt
+        vu[i] = textureU
+        vv[i] = textureV
+        vMode[i] = mode
+        noteBounds(x,y)
+    }
+
+    /** Widens the open draw's recorded box to include one finished vertex. */
+    private fun noteBounds(x: Float, y: Float) {
+        if(x < openLeft) openLeft = x
+        if(x > openRight) openRight = x
+        if(y < openTop) openTop = y
+        if(y > openBottom) openBottom = y
+    }
+
+    /** Grows the pools if needed and returns the next free slot, updating the open draw's bounds. */
+    private fun reserveVertex(): Int {
         if(vertexCount == vx.size) {
             val capacity = vx.size * 2
             vx = vx.copyOf(capacity)
@@ -310,20 +391,16 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
             vv = vv.copyOf(capacity)
             vLightU = vLightU.copyOf(capacity)
             vLightV = vLightV.copyOf(capacity)
+            vGradU = vGradU.copyOf(capacity)
+            vGradV = vGradV.copyOf(capacity)
+            vGradW = vGradW.copyOf(capacity)
+            vC0 = vC0.copyOf(capacity)
+            vC1 = vC1.copyOf(capacity)
+            vC2 = vC2.copyOf(capacity)
+            vC3 = vC3.copyOf(capacity)
+            vMode = vMode.copyOf(capacity)
         }
-        val i = vertexCount++
-        vx[i] = x
-        vy[i] = y
-        vz[i] = z
-        vColor[i] = color
-        vu[i] = u
-        vv[i] = v
-        vLightU[i] = lightU
-        vLightV[i] = lightV
-        if(x < openLeft) openLeft = x
-        if(x > openRight) openRight = x
-        if(y < openTop) openTop = y
-        if(y > openBottom) openBottom = y
+        return vertexCount++
     }
 
     /**
@@ -383,6 +460,25 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     }
 
     private val recorder = Recorder(this)
+
+    /** The sink the shared primitive emission writes into; it appends to the frame's pools. */
+    private val gradientSink = object : GradientVertexSink {
+        override fun vertex(
+            x: Float,
+            y: Float,
+            z: Float,
+            gradientU: Float,
+            gradientV: Float,
+            gradientW: Float,
+            c0: Color,
+            c1: Color,
+            c2: Color,
+            c3: Color,
+            textureU: Float,
+            textureV: Float,
+            mode: Int,
+        ) = appendGradientVertex(x,y,z,gradientU,gradientV,gradientW,c0,c1,c2,c3,textureU,textureV,mode)
+    }
 
     private fun beginDraw(kind: Int, texture: ResourceLocation?, text: RenderType?) {
         openKind = kind
@@ -467,6 +563,13 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     private inline fun record(kind: Int, texture: ResourceLocation? = null, text: RenderType? = null, block: (VertexConsumer) -> Unit) {
         beginDraw(kind,texture,text)
         block(recorder)
+        endDraw()
+    }
+
+    /** The same open/emit/close cycle for a gradient primitive. */
+    private inline fun recordGradient(kind: Int, texture: ResourceLocation? = null, block: (GradientVertexSink) -> Unit) {
+        beginDraw(kind,texture,null)
+        block(gradientSink)
         endDraw()
     }
 
@@ -555,9 +658,9 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     /**
      * Replays the list in the sorted order, one submit per run of equal type keys.
      *
-     * A run is one batch: [GuiGraphics.getBuffer] submits the previous batch when the type changes,
-     * and the immediate paths submit themselves, so this only has to start each draw call. Counted
-     * per run, so `count` keeps meaning "batches that went out" in both modes.
+     * A run is one batch: a text run goes into [GuiGraphics.getBuffer] (submitted by the next
+     * flush), and a colour or textured run is one draw of the gradient program. Counted per run,
+     * so `count` keeps meaning "batches that went out" in both modes.
      */
     private fun commit(renderParam: GuiGraphics) {
         if(drawCount == 0) return
@@ -613,17 +716,17 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         val first = orderIdx[from]
         when(drawKind[first]) {
             KIND_TEXT -> emitText(renderParam,first,from,to)
-            KIND_TEXTURE -> emitImmediate(first,from,to,drawTexture[first])
-            else -> emitImmediate(first,from,to,null)
+            KIND_TEXTURE -> emitGradientRun(from,to,drawTexture[first])
+            else -> emitGradientRun(from,to,null)
         }
     }
 
     /**
      * Writes a run into the glyph buffer the framework already uses for text.
      *
-     * Text cannot go through the immediate path: its shader samples the lightmap, and only the text
-     * render type sets that up. The recorded vertices are already transformed, so the identity matrix
-     * keeps the platform from applying the pose a second time.
+     * Text cannot go through the gradient program: its shader samples the lightmap, and only the
+     * text render type sets that up. The recorded vertices are already transformed, so the
+     * identity matrix keeps the platform from applying the pose a second time.
      */
     private fun emitText(renderParam: GuiGraphics, first: Int, from: Int, to: Int) {
         val type = drawText[first] ?: return
@@ -642,70 +745,63 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     }
 
     /**
-     * Writes a run through the immediate triangle path.
+     * Packs one run of colour-only or textured primitives and draws it with the gradient program.
      *
-     * It is the same call the unbatched backend makes per draw, so the vertex bytes and the render
-     * state are the ones the drawing code above already chose: colour-only and textured quads both
-     * disable culling and the depth test, and both blend.
+     * The run may mix quads and triangle lists of the same type key: each vertex carries the shape
+     * it belongs to and, for a quad, all four corners of its field. Nothing here changes the type
+     * key, so differently tinted quads are still one batch.
      */
-    private fun emitImmediate(first: Int, from: Int, to: Int, texture: ResourceLocation?) {
-        val builder = Tesselator.getInstance().builder
-        builder.begin(
-            VertexFormat.Mode.TRIANGLES,
-            if(texture == null) DefaultVertexFormat.POSITION_COLOR else DefaultVertexFormat.POSITION_COLOR_TEX
-        )
-        if(texture == null) {
-            RenderSystem.setShader(GameRenderer::getPositionColorShader)
-        } else {
-            RenderSystem.setShader(GameRenderer::getPositionColorTexShader)
-            val manager = Minecraft.getInstance().textureManager
-            // A failed first load can register a replacement but return the unloaded original.
-            // Resolve the registered object without retaining IDs across native/reload boundaries.
-            manager.getTexture(texture)
-            RenderSystem.setShaderTexture(0,manager.getTexture(texture).id)
-        }
-        RenderSystem.enableBlend()
-        RenderSystem.defaultBlendFunc()
-        RenderSystem.disableCull()
-        RenderSystem.disableDepthTest()
+    private fun emitGradientRun(from: Int, to: Int, texture: ResourceLocation?) {
+        val textureId = if(texture == null) 0 else resolveTexture(texture)
+        batchMesh.clear()
         for(k in from until to) {
             val draw = orderIdx[k]
             val end = drawFirst[draw] + drawVerts[draw]
             for(v in drawFirst[draw] until end) {
-                builder.vertex(vx[v].toDouble(),vy[v].toDouble(),vz[v].toDouble())
-                builder.color(vColor[v])
-                if(texture != null) builder.uv(vu[v],vv[v])
-                builder.endVertex()
+                batchMesh.vertexPacked(
+                    vx[v],vy[v],vz[v],
+                    vGradU[v],vGradV[v],vGradW[v],
+                    vC0[v],vC1[v],vC2[v],vC3[v],
+                    vu[v],vv[v],vMode[v]
+                )
             }
         }
-        BufferUploader.drawWithShader(builder.end())
+        drawMesh(batchMesh,textureId)
+    }
+
+    /** A first load uploads and binds the image; restore through the platform's cached API. */
+    private fun resolveTexture(texture: ResourceLocation): Int {
+        val previousActive = GL11.glGetInteger(GL13.GL_ACTIVE_TEXTURE)
+        RenderSystem.activeTexture(GL13.GL_TEXTURE0)
+        val previousTexture = GL11.glGetInteger(GL11.GL_TEXTURE_BINDING_2D)
+        return try {
+            val manager = Minecraft.getInstance().textureManager
+            // A failed first load may register the missing texture but return the unloaded original.
+            manager.getTexture(texture)
+            manager.getTexture(texture).id
+        } finally {
+            RenderSystem.bindTexture(previousTexture)
+            RenderSystem.activeTexture(previousActive)
+        }
+    }
+
+    /** Draws one packed mesh where the current pose and GUI projection put it. */
+    private fun drawMesh(mesh: GradientMesh, textureId: Int) {
+        modelViewProjection.set(RenderSystem.getProjectionMatrix()).mul(RenderSystem.getModelViewMatrix())
+        GradientPipeline.draw(modelViewProjection,mesh,textureId,RenderSystem.getShaderColor())
+    }
+
+    /** The whole-primitive fallback for a corner with no positive-w image: draw it unprojected. */
+    private fun drawUnprojectedQuad(xs: FloatArray, ys: FloatArray, lt: Color, rt: Color, lb: Color, rb: Color) {
+        immediateMesh.clear()
+        PrimitiveEmit.quad(immediateMesh,identity,xs,ys,affineW,lt,rt,lb,rb)
+        drawMesh(immediateMesh,0)
     }
 
     /** The corners of an axis-aligned rect in the order the quad contract emits them. */
     private fun corners(left: Float, top: Float, right: Float, bottom: Float) {
         cornerX[0] = left; cornerX[1] = right; cornerX[2] = left; cornerX[3] = right
         cornerY[0] = top; cornerY[1] = top; cornerY[2] = bottom; cornerY[3] = bottom
-    }
-
-    /**
-     * Projects the four corners through [projected] and then the pose's affine part.
-     *
-     * `false` means the projection has no screen position - a corner at or behind the eye - and the
-     * draw cannot be turned into vertices a sorter could place, so its caller makes it a barrier.
-     */
-    private fun projectCorners(projected: Perspective, matrix: Matrix4f, left: Float, top: Float, right: Float, bottom: Float): Boolean {
-        val xs = cornerX
-        val ys = cornerY
-        for(i in 0 until 4) {
-            val x = if(i == 0 || i == 2) left else right
-            val y = if(i < 2) top else bottom
-            if(!projected.project(x,y,projectedPoint)) return false
-            val px = projectedPoint[0]
-            val py = projectedPoint[1]
-            xs[i] = matrix.m00() * px + matrix.m10() * py + matrix.m30()
-            ys[i] = matrix.m01() * px + matrix.m11() * py + matrix.m31()
-        }
-        return true
     }
 
     /** A draw the display list cannot place: the list is replayed first, then the draw happens. */
@@ -780,15 +876,17 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     }
 
     /**
-     * Draw one quad.
+     * Draw one quad with one bilinear colour field.
      *
-     * The contract fixes the split: this primitive is the two triangles `(lt, rt, lb)` and
-     * `(rt, rb, lb)`. The batched GUI buffer splits a quad on its first and third vertices
-     * instead, so handing it one quad would leave the diagonal to the vertex order — and the
-     * framework does pass four arbitrary corner colours: `Colors.ColorSquare` paints white, one
-     * hue and two blacks, which is affine along neither axis. This overload therefore emits the
-     * pair above itself rather than submitting one quad. Replay uses these same vertices in either
-     * ordering mode.
+     * [lt], [rt], [lb] and [rb] are the four values of that field at the corners of the
+     * **untransformed** rect; a vertex records its local `(u, v)` and all four straight corners.
+     * The geometry is the contracted pair `(lt, rt, lb)` and `(rt, rb, lb)`, and the fragment
+     * shader evaluates the same field on both sides of the diagonal, so a colour square that is
+     * affine along neither axis is not split into two flat triangles.
+     *
+     * A projective transform is applied to the corners here and each corner's original `w` travels
+     * with the vertex, which keeps the field's coordinate perspective-correct. A corner at or
+     * behind the eye keeps the existing whole-primitive fallback.
      */
     context(renderParam: GuiGraphics)
     override fun renderQuad(rect: Rect, lt: Color, rt: Color, lb: Color, rb: Color) {
@@ -800,24 +898,27 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         val b = values[3]
         note(KIND_FILL, values)
         val matrix = renderParam.pose().last().pose()
-        val projected = perspective
-        if (projected != null) {
-            // The pose below has no perspective in it (withTransform keeps that out), so the
-            // corners only need the affine part after the divide, and the identity matrix then
-            // stops the platform from applying anything a second time.
-            if(!projectCorners(projected,matrix,l,t,r,b)) {
-                // A corner at or behind the eye has no screen position, so this draw cannot be
-                // turned into vertices a sorter could place: it is a barrier, not a draw.
-                barrier(renderParam)
-                corners(l,t,r,b)
-                immediate { vc, _ -> PrimitiveEmit.quad(vc,identity,cornerX,cornerY,lt,rt,lb,rb) }
-                return
+        if(perspective == null) {
+            corners(l,t,r,b)
+            recordGradient(KIND_FILL) { sink ->
+                PrimitiveEmit.quad(sink,matrix,cornerX,cornerY,affineW,lt,rt,lb,rb)
             }
-            record(KIND_FILL) { vc -> PrimitiveEmit.quad(vc,identity,cornerX,cornerY,lt,rt,lb,rb) }
             return
         }
-        corners(l,t,r,b)
-        record(KIND_FILL) { vc -> PrimitiveEmit.quad(vc,matrix,cornerX,cornerY,lt,rt,lb,rb) }
+        if(!PrimitiveGeometry.projectQuad(l,t,r,b,matrix,perspective,cornerX,cornerY,cornerW)) {
+            // A corner at or behind the eye has no screen position, so this draw cannot be
+            // turned into vertices a sorter could place: it is a barrier, then the same
+            // unprojected whole quad the previous path drew.
+            barrier(renderParam)
+            corners(l,t,r,b)
+            drawUnprojectedQuad(cornerX,cornerY,lt,rt,lb,rb)
+            return
+        }
+        // The corners already contain the pose, so the identity matrix keeps the platform from
+        // applying it a second time.
+        recordGradient(KIND_FILL) { sink ->
+            PrimitiveEmit.quad(sink,identity,cornerX,cornerY,cornerW,lt,rt,lb,rb)
+        }
     }
 
     /**
@@ -826,8 +927,11 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
      * The input is validated and snapshotted before any command is opened. An empty or pending
      * holder draws nothing; an invalid id or unsupported source keeps this textured path and binds
      * the platform missing texture, with the same geometry, normalised UVs and corner tints.
-     * Uniform tints keep the vanilla blit split; four different corners use the explicit triangle
-     * pair, exactly as the colour-only overload does.
+     *
+     * The gradient coordinate is independent of the UV: repetition or cropping changes what the
+     * texel contributes, never where the corner colours are sampled. The fragment shader
+     * multiplies the premultiplied gradient by the premultiplied texel, so texture alpha and tint
+     * alpha are each applied once.
      */
     context(renderParam: GuiGraphics)
     override fun renderQuad(
@@ -844,19 +948,29 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         val t = values[1]
         val r = values[2]
         val b = values[3]
-        if(lt == rt && rt == lb && lb == rb) {
-            blitTexture(texture,l.toInt(),t.toInt(),r.toInt(),b.toInt(),
-                primitive.uv[0],primitive.uv[2],primitive.uv[1],primitive.uv[3],lt)
+        val u0 = primitive.uv[0]
+        val v0 = primitive.uv[1]
+        val u1 = primitive.uv[2]
+        val v1 = primitive.uv[3]
+        val matrix = renderParam.pose().last().pose()
+        if(perspective == null) {
+            corners(l,t,r,b)
+            recordGradient(KIND_TEXTURE, texture) { sink ->
+                PrimitiveEmit.texturedQuad(sink,matrix,cornerX,cornerY,affineW,u0,u1,v0,v1,lt,rt,lb,rb)
+            }
             return
         }
+        if(PrimitiveGeometry.projectQuad(l,t,r,b,matrix,perspective,cornerX,cornerY,cornerW)) {
+            recordGradient(KIND_TEXTURE, texture) { sink ->
+                PrimitiveEmit.texturedQuad(sink,identity,cornerX,cornerY,cornerW,u0,u1,v0,v1,lt,rt,lb,rb)
+            }
+            return
+        }
+        // A corner with no positive-w image: record the whole quad at its declared rectangle,
+        // which is what this overload did before it learned to project.
         corners(l,t,r,b)
-        val matrix = renderParam.pose().last().pose()
-        record(KIND_TEXTURE, texture) { vc ->
-            PrimitiveEmit.texturedQuad(
-                vc,matrix,cornerX,cornerY,
-                primitive.uv[0],primitive.uv[2],primitive.uv[1],primitive.uv[3],
-                lt,rt,lb,rb
-            )
+        recordGradient(KIND_TEXTURE, texture) { sink ->
+            PrimitiveEmit.texturedQuad(sink,matrix,cornerX,cornerY,affineW,u0,u1,v0,v1,lt,rt,lb,rb)
         }
     }
 
@@ -868,8 +982,13 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         if(!PrimitiveInput.measuresDrawable(vertices,PrimitiveInput.XY_STRIDE)) return
         noteTriangles(KIND_FILL,vertices,PrimitiveInput.XY_STRIDE)
         val matrix = renderParam.pose().last().pose()
-        record(KIND_FILL) { vc ->
-            PrimitiveEmit.triangles(vc,matrix,vertices,colors,false,0f,0f)
+        val projected = perspective
+        recordGradient(KIND_FILL) { sink ->
+            // The projected preflight runs before the first vertex is written, so a failed
+            // projection leaves the sink untouched and the unprojected list is the whole draw.
+            if(projected == null || !PrimitiveEmit.triangles(sink,matrix,vertices,colors,false,0f,0f,projected)) {
+                PrimitiveEmit.triangles(sink,matrix,vertices,colors,false,0f,0f,null)
+            }
         }
     }
 
@@ -887,12 +1006,15 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         val width = primitive.size[0]
         val height = primitive.size[1]
         val matrix = renderParam.pose().last().pose()
-        record(KIND_TEXTURE, texture) { vc ->
-            PrimitiveEmit.triangles(vc,matrix,vertices,colors,true,width,height)
+        val projected = perspective
+        recordGradient(KIND_TEXTURE, texture) { sink ->
+            if(projected == null || !PrimitiveEmit.triangles(sink,matrix,vertices,colors,true,width,height,projected)) {
+                PrimitiveEmit.triangles(sink,matrix,vertices,colors,true,width,height,null)
+            }
         }
     }
 
-    /** The vanilla textured-quad path: batched, one tint for the whole quad. */
+    /** The legacy textured-quad draw, one tint for the whole quad and integer edges. */
     context(renderParam: GuiGraphics)
     private fun blitTexture(
         texture: ResourceLocation,
@@ -907,24 +1029,10 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         color: Color,
     ) {
         if(right <= left || bottom <= top) return
-        // The vanilla path writes four corners of one quad, in this order; the replay has to keep
-        // the same split, which is the one mc's own quad indices use.
         val matrix = renderParam.pose().last().pose()
-        val red = (color.rFloat * 255f).toInt()
-        val green = (color.gFloat * 255f).toInt()
-        val blue = (color.bFloat * 255f).toInt()
-        val alpha = (color.aFloat * 255f).toInt()
-        val l = left.toFloat()
-        val t = top.toFloat()
-        val r = right.toFloat()
-        val b = bottom.toFloat()
-        record(KIND_TEXTURE, texture) { vc ->
-            vc.vertex(matrix,l,t,0f).color(red,green,blue,alpha).uv(u0,v0).endVertex()
-            vc.vertex(matrix,l,b,0f).color(red,green,blue,alpha).uv(u0,v1).endVertex()
-            vc.vertex(matrix,r,b,0f).color(red,green,blue,alpha).uv(u1,v1).endVertex()
-            vc.vertex(matrix,r,b,0f).color(red,green,blue,alpha).uv(u1,v1).endVertex()
-            vc.vertex(matrix,r,t,0f).color(red,green,blue,alpha).uv(u1,v0).endVertex()
-            vc.vertex(matrix,l,t,0f).color(red,green,blue,alpha).uv(u0,v0).endVertex()
+        corners(left.toFloat(),top.toFloat(),right.toFloat(),bottom.toFloat())
+        recordGradient(KIND_TEXTURE, texture) { sink ->
+            PrimitiveEmit.texturedQuad(sink,matrix,cornerX,cornerY,affineW,u0,u1,v0,v1,color,color,color,color)
         }
     }
 
@@ -952,26 +1060,6 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
                 color
             )
         }
-    }
-
-    /**
-     * Fallback for projections whose corners have no finite screen bounds. Prior recorded work
-     * is committed before this path is used.
-     */
-    context(renderParam: GuiGraphics)
-    private inline fun immediate(block: (VertexConsumer, Matrix4f) -> Unit) {
-        val matrix = renderParam.pose().last().pose()
-        val builder = Tesselator.getInstance().builder
-        builder.begin(VertexFormat.Mode.TRIANGLES,DefaultVertexFormat.POSITION_COLOR)
-        RenderSystem.setShader(GameRenderer::getPositionColorShader)
-        RenderSystem.enableBlend()
-        RenderSystem.defaultBlendFunc()
-        // This path is not a RenderType, so it cannot rely on the cull and depth states being
-        // set up for it; the next RenderType-backed draw applies its own anyway.
-        RenderSystem.disableCull()
-        RenderSystem.disableDepthTest()
-        block(builder,matrix)
-        BufferUploader.drawWithShader(builder.end())
     }
 
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
@@ -1051,93 +1139,33 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     }
 
     /**
-     * The perspective transform that is currently in effect, or null when there is none.
+     * The projective transform currently in effect, or null when there is none.
      *
      * The platform's GUI vertex path applies a pose matrix affinely: it computes
      * `x' = m00*x + m10*y + m20*z + m30` and never divides by `w'`, so the third row of the matrix
      * is dropped and a perspective would look exactly like its affine part. While a perspective is
-     * active this backend therefore keeps the transform here, projects the quad's corners itself
-     * and draws them with the identity matrix.
+     * active this backend therefore keeps it here, projects the quad's corners itself and draws
+     * them with the identity matrix. The stack composes a nested transform into the active
+     * projective, so nested orders stay `outer * inner` instead of reversing when one is affine.
      */
-    private var perspective: Perspective? = null
+    private val projective = ProjectiveStack()
+    private val perspective get() = projective.current
 
     private val identity = Matrix4f()
 
-    /** The homogeneous part of a [Transform], enough to project a point and to nest transforms. */
-    private class Perspective(
-        private val m00: Float, private val m01: Float, private val m02: Float,
-        private val m10: Float, private val m11: Float, private val m12: Float,
-        private val m20: Float, private val m21: Float, private val m22: Float
-    ) {
-        val isAffine get() = m20 == 0f && m21 == 0f && m22 == 1f
-
-        /** [x],[y] after the divide by `w`, in the space this transform maps into. */
-        fun project(x: Float, y: Float): Pair<Float, Float> {
-            val w = m20 * x + m21 * y + m22
-            if (w == 0f) return x to y
-            return (m00 * x + m01 * y + m02) / w to (m10 * x + m11 * y + m12) / w
-        }
-
-        /**
-         * The same divide, into [out], and `false` when there is no screen position to record.
-         *
-         * A corner at or behind the eye (`w <= 0`) has no finite image in front of the camera, so a
-         * draw that lands there cannot be given vertices a sorter could place; the caller has to keep
-         * it where it was declared instead of moving it.
-         */
-        fun project(x: Float, y: Float, out: FloatArray): Boolean {
-            val w = m20 * x + m21 * y + m22
-            if (w <= 0f || !w.isFinite()) return false
-            val px = (m00 * x + m01 * y + m02) / w
-            val py = (m10 * x + m11 * y + m12) / w
-            if (!px.isFinite() || !py.isFinite()) return false
-            out[0] = px
-            out[1] = py
-            return true
-        }
-
-        /** The matrix that applies [other] first and then this one. */
-        fun concat(other: Perspective) = Perspective(
-            m00 * other.m00 + m01 * other.m10 + m02 * other.m20,
-            m00 * other.m01 + m01 * other.m11 + m02 * other.m21,
-            m00 * other.m02 + m01 * other.m12 + m02 * other.m22,
-            m10 * other.m00 + m11 * other.m10 + m12 * other.m20,
-            m10 * other.m01 + m11 * other.m11 + m12 * other.m21,
-            m10 * other.m02 + m11 * other.m12 + m12 * other.m22,
-            m20 * other.m00 + m21 * other.m10 + m22 * other.m20,
-            m20 * other.m01 + m21 * other.m11 + m22 * other.m21,
-            m20 * other.m02 + m21 * other.m12 + m22 * other.m22
-        )
-    }
-
     context(renderParam: GuiGraphics)
     override fun withTransform(transform: Transform, block: () -> Unit) {
-        val next = transform.run { Perspective(m00,m01,m02,m10,m11,m12,m20,m21,m22) }
-        if (!next.isAffine) {
-            val previous = perspective
-            perspective = previous?.concat(next) ?: next
-            try {
-                block()
-            } finally {
-                perspective = previous
-            }
-            return
+        val next = transform.run { ProjectiveTransform(m00,m01,m02,m10,m11,m12,m20,m21,m22) }
+        val pushPose = projective.enter(next)
+        if(pushPose) {
+            renderParam.pose().pushPose()
+            renderParam.pose().mulPoseMatrix(next.toPoseMatrix())
         }
-        renderParam.pose().pushPose()
-        renderParam.pose().mulPoseMatrix(
-            transform.run {
-                Matrix4f(
-                    m00,m10,0f,m20,
-                    m01,m11,0f,m21,
-                    0f,0f,1f,0f,
-                    m02,m12,0f,m22
-                )
-            }
-        )
         try {
             block()
         } finally {
-            renderParam.pose().popPose()
+            projective.exit()
+            if(pushPose) renderParam.pose().popPose()
         }
     }
 
