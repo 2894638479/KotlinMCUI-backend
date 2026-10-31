@@ -13,7 +13,9 @@ import io.github.u2894638479.kotlinmcui.image.ImageHolder
 import io.github.u2894638479.kotlinmcui.image.ImageSource
 import io.github.u2894638479.kotlinmcui.image.ImageStrategy
 import io.github.u2894638479.kotlinmcui.math.Color
+import io.github.u2894638479.kotlinmcui.math.ColorArray
 import io.github.u2894638479.kotlinmcui.math.Measure
+import io.github.u2894638479.kotlinmcui.math.MeasureArray
 import io.github.u2894638479.kotlinmcui.math.px
 import io.github.u2894638479.kotlinmcui.math.rect.*
 import io.github.u2894638479.kotlinmcui.math.transform.Transform
@@ -286,6 +288,9 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
     private val cornerX = FloatArray(4)
     private val cornerY = FloatArray(4)
     private val projectedPoint = FloatArray(2)
+
+    /** Validated primitive arguments, reused so a call writes no temporary float array. */
+    private val primitive = PrimitiveSnapshot()
 
     /** The frame is over: whatever the decorators left in the list is replayed now. */
     internal fun endFrame(renderParam: GuiGraphics) {
@@ -676,29 +681,6 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         BufferUploader.drawWithShader(builder.end())
     }
 
-    /** The two triangles the quad contract fixes, corners in `(lt, rt, lb, rb)` order. */
-    private fun emitQuad(vc: VertexConsumer, matrix: Matrix4f, xs: FloatArray, ys: FloatArray, lt: Color, rt: Color, lb: Color, rb: Color) {
-        vc.vertex(matrix,xs[0],ys[0],0f).color(lt).endVertex()
-        vc.vertex(matrix,xs[1],ys[1],0f).color(rt).endVertex()
-        vc.vertex(matrix,xs[2],ys[2],0f).color(lb).endVertex()
-        vc.vertex(matrix,xs[1],ys[1],0f).color(rt).endVertex()
-        vc.vertex(matrix,xs[3],ys[3],0f).color(rb).endVertex()
-        vc.vertex(matrix,xs[2],ys[2],0f).color(lb).endVertex()
-    }
-
-    /** The same split, carrying one uv per corner. */
-    private fun emitTexturedQuad(
-        vc: VertexConsumer, matrix: Matrix4f, xs: FloatArray, ys: FloatArray,
-        u0: Float, u1: Float, v0: Float, v1: Float, lt: Color, rt: Color, lb: Color, rb: Color
-    ) {
-        vc.vertex(matrix,xs[0],ys[0],0f).uv(u0,v0).color(lt).endVertex()
-        vc.vertex(matrix,xs[1],ys[1],0f).uv(u1,v0).color(rt).endVertex()
-        vc.vertex(matrix,xs[2],ys[2],0f).uv(u0,v1).color(lb).endVertex()
-        vc.vertex(matrix,xs[1],ys[1],0f).uv(u1,v0).color(rt).endVertex()
-        vc.vertex(matrix,xs[3],ys[3],0f).uv(u1,v1).color(rb).endVertex()
-        vc.vertex(matrix,xs[2],ys[2],0f).uv(u0,v1).color(lb).endVertex()
-    }
-
     /** The corners of an axis-aligned rect in the order the quad contract emits them. */
     private fun corners(left: Float, top: Float, right: Float, bottom: Float) {
         cornerX[0] = left; cornerX[1] = right; cornerX[2] = left; cornerX[3] = right
@@ -755,6 +737,36 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         recordOrder(kind, left, top, right, bottom)
     }
 
+    /** The same trace from values already validated and snapshotted for a primitive. */
+    private fun note(kind: Int, bounds: FloatArray) {
+        if(orderStats) recordOrder(kind, bounds[0], bounds[1], bounds[2], bounds[3])
+    }
+
+    /**
+     * The triangle list's traced box, read at the stride fixed by its overload.
+     *
+     * A triangle list has no rectangle, so the sorter gets the closest one: the box it can touch.
+     * Textured lists must skip `u, v`, otherwise UV values would be folded into the geometry.
+     */
+    private fun noteTriangles(kind: Int, vertices: MeasureArray, stride: Int) {
+        if(!orderStats) return
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        var index = 0
+        while(index < vertices.size) {
+            val x = vertices[index].raw.toFloat()
+            val y = vertices[index + 1].raw.toFloat()
+            if(x < minX) minX = x
+            if(x > maxX) maxX = x
+            if(y < minY) minY = y
+            if(y > maxY) maxY = y
+            index += stride
+        }
+        if(minX <= maxX) recordOrder(kind, minX, minY, maxX, maxY)
+    }
+
     context(renderParam:GuiGraphics, ctx: DslScaleContext)
     override fun renderButton(rect: Rect, highlighted: Boolean, active: Boolean, color: Color) {
         if(rect.isEmpty) return
@@ -767,8 +779,6 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         ImageStrategy.nineSlice(uvOuter,uvOuter.expand(-3.px),ctx.scale).render(rect,image,color)
     }
 
-    private fun VertexConsumer.color(color: Color) = color(color.rInt,color.gInt,color.bInt,color.aInt)
-
     /**
      * Draw one quad.
      *
@@ -776,123 +786,127 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
      * `(rt, rb, lb)`. The batched GUI buffer splits a quad on its first and third vertices
      * instead, so handing it one quad would leave the diagonal to the vertex order — and the
      * framework does pass four arbitrary corner colours: `Colors.ColorSquare` paints white, one
-     * hue and two blacks, which is affine along neither axis. Every path that can show the split
-     * therefore emits the pair above itself rather than submitting one quad.
-     *
-     * Uniformly tinted textures record the vanilla blit split; other quads record the explicit
-     * triangle pair. Replay uses these same vertices in either ordering mode.
+     * hue and two blacks, which is affine along neither axis. This overload therefore emits the
+     * pair above itself rather than submitting one quad. Replay uses these same vertices in either
+     * ordering mode.
      */
     context(renderParam: GuiGraphics)
-    override fun renderQuad(
-        rect: Rect, lt: Color, rt: Color, lb: Color, rb: Color, image: ImageHolder?, uv: Rect?
-    ) {
-        val l = rect.left.pixelsOrElse<Float> { return }
-        val t = rect.top.pixelsOrElse<Float> { return }
-        val r = rect.right.pixelsOrElse<Float> { return }
-        val b = rect.bottom.pixelsOrElse<Float> { return }
-        val textured = image != null && image.source is ImageSource.Resource && uv != null
-        note(if(textured) KIND_TEXTURE else KIND_FILL, rect)
-        if(!textured) {
-            val matrix = renderParam.pose().last().pose()
-            val projected = perspective
-            if (projected != null) {
-                // The pose below has no perspective in it (withTransform keeps that out), so the
-                // corners only need the affine part after the divide, and the identity matrix then
-                // stops the platform from applying anything a second time.
-                if(!projectCorners(projected,matrix,l,t,r,b)) {
-                    // A corner at or behind the eye has no screen position, so this draw cannot be
-                    // turned into vertices a sorter could place: it is a barrier, not a draw.
-                    barrier(renderParam)
-                    corners(l,t,r,b)
-                    immediate(null) { vc, _ -> emitQuad(vc,identity,cornerX,cornerY,lt,rt,lb,rb) }
-                    return
-                }
-                record(KIND_FILL) { vc -> emitQuad(vc,identity,cornerX,cornerY,lt,rt,lb,rb) }
+    override fun renderQuad(rect: Rect, lt: Color, rt: Color, lb: Color, rb: Color) {
+        val values = primitive.quad
+        if(!primitive.readQuad(rect)) return
+        val l = values[0]
+        val t = values[1]
+        val r = values[2]
+        val b = values[3]
+        note(KIND_FILL, values)
+        val matrix = renderParam.pose().last().pose()
+        val projected = perspective
+        if (projected != null) {
+            // The pose below has no perspective in it (withTransform keeps that out), so the
+            // corners only need the affine part after the divide, and the identity matrix then
+            // stops the platform from applying anything a second time.
+            if(!projectCorners(projected,matrix,l,t,r,b)) {
+                // A corner at or behind the eye has no screen position, so this draw cannot be
+                // turned into vertices a sorter could place: it is a barrier, not a draw.
+                barrier(renderParam)
+                corners(l,t,r,b)
+                immediate { vc, _ -> PrimitiveEmit.quad(vc,identity,cornerX,cornerY,lt,rt,lb,rb) }
                 return
             }
-            corners(l,t,r,b)
-            record(KIND_FILL) { vc -> emitQuad(vc,matrix,cornerX,cornerY,lt,rt,lb,rb) }
+            record(KIND_FILL) { vc -> PrimitiveEmit.quad(vc,identity,cornerX,cornerY,lt,rt,lb,rb) }
             return
         }
-        if(lt == rt && rt == lb && lb == rb) {
-            blitTexture(image,rect,uv,lt)
-            return
-        }
-        val u0 = uv.left.pixelsOrElse<Float> { return } / image.width.pixelsOrElse<Float> { return }
-        val u1 = uv.right.pixelsOrElse<Float> { return } / image.width.pixelsOrElse<Float> { return }
-        val v0 = uv.top.pixelsOrElse<Float> { return } / image.height.pixelsOrElse<Float> { return }
-        val v1 = uv.bottom.pixelsOrElse<Float> { return } / image.height.pixelsOrElse<Float> { return }
         corners(l,t,r,b)
-        val location = image.texture() ?: return
-        val matrix = renderParam.pose().last().pose()
-        record(KIND_TEXTURE, location) { vc ->
-            emitTexturedQuad(vc,matrix,cornerX,cornerY,u0,u1,v0,v1,lt,rt,lb,rb)
-        }
-    }
-
-    context(renderParam: GuiGraphics)
-    override fun renderTriangles(vertices: FloatArray, colors: IntArray, image: ImageHolder?) {
-        // A holder that is not a registered resource has no texture this backend can bind, so it
-        // draws as colour only, exactly like an empty holder.
-        val img = image?.takeIf { it.source is ImageSource.Resource }
-        val kind = if(img == null) KIND_FILL else KIND_TEXTURE
-        if(orderStats) {
-            // A triangle list has no rectangle, so the sorter gets the closest one: the box it can touch.
-            var minX = Float.MAX_VALUE
-            var minY = Float.MAX_VALUE
-            var maxX = -Float.MAX_VALUE
-            var maxY = -Float.MAX_VALUE
-            var i = 0
-            while(i + 1 < vertices.size) {
-                val x = vertices[i]
-                val y = vertices[i + 1]
-                if(x < minX) minX = x
-                if(x > maxX) maxX = x
-                if(y < minY) minY = y
-                if(y > maxY) maxY = y
-                i += 2
-            }
-            if(minX <= maxX) recordOrder(kind, minX, minY, maxX, maxY)
-        }
-        val stride = if(img == null) 2 else 4
-        // A malformed list is a caller bug; drawing nothing beats drawing garbage.
-        if(colors.size * stride != vertices.size || colors.size % 3 != 0) return
-        val imageW = if(img == null) 0f else img.width.pixelsOrElse<Float> { return }
-        val imageH = if(img == null) 0f else img.height.pixelsOrElse<Float> { return }
-        val location = if(img == null) null else img.texture() ?: return
-        val matrix = renderParam.pose().last().pose()
-        record(if(img == null) KIND_FILL else KIND_TEXTURE, location) { vc ->
-            var i = 0
-            var c = 0
-            while(i < vertices.size) {
-                vc.vertex(matrix,vertices[i],vertices[i + 1],0f)
-                if(img != null) vc.uv(vertices[i + 2] / imageW,vertices[i + 3] / imageH)
-                vc.color(Color(colors[c])).endVertex()
-                i += stride
-                c++
-            }
-        }
+        record(KIND_FILL) { vc -> PrimitiveEmit.quad(vc,matrix,cornerX,cornerY,lt,rt,lb,rb) }
     }
 
     /**
-     * The game texture this holder names, or `null` when there is none this backend can bind.
+     * Draw one textured quad.
      *
-     * Only [ImageSource.Resource] maps onto a game texture: a [ImageSource.LocalFile] is decoded and
-     * registered as one before it is handed out (see [Utils.localImage]), and this backend has no
-     * remote loader, so [ImageSource.Remote] never becomes drawable here.
+     * The input is validated and snapshotted before any command is opened. An empty or pending
+     * holder draws nothing; an invalid id or unsupported source keeps this textured path and binds
+     * the platform missing texture, with the same geometry, normalised UVs and corner tints.
+     * Uniform tints keep the vanilla blit split; four different corners use the explicit triangle
+     * pair, exactly as the colour-only overload does.
      */
-    private fun ImageHolder.texture(): ResourceLocation? =
-        (source as? ImageSource.Resource)?.let { ResourceLocation.tryParse(it.location) }
+    context(renderParam: GuiGraphics)
+    override fun renderQuad(
+        rect: Rect, lt: Color, rt: Color, lb: Color, rb: Color, image: ImageHolder, uv: Rect
+    ) {
+        val values = primitive.quad
+        if(!primitive.readQuad(rect)) return
+        if(image.source == null) return
+        if(!primitive.readImage(image)) return
+        if(!primitive.readUv(uv)) return
+        val texture = PrimitiveInput.textureOf(image.source) ?: return
+        note(KIND_TEXTURE, values)
+        val l = values[0]
+        val t = values[1]
+        val r = values[2]
+        val b = values[3]
+        if(lt == rt && rt == lb && lb == rb) {
+            blitTexture(texture,l.toInt(),t.toInt(),r.toInt(),b.toInt(),
+                primitive.uv[0],primitive.uv[2],primitive.uv[1],primitive.uv[3],lt)
+            return
+        }
+        corners(l,t,r,b)
+        val matrix = renderParam.pose().last().pose()
+        record(KIND_TEXTURE, texture) { vc ->
+            PrimitiveEmit.texturedQuad(
+                vc,matrix,cornerX,cornerY,
+                primitive.uv[0],primitive.uv[2],primitive.uv[1],primitive.uv[3],
+                lt,rt,lb,rb
+            )
+        }
+    }
+
+    context(renderParam: GuiGraphics)
+    override fun renderTriangles(vertices: MeasureArray, colors: ColorArray) {
+        PrimitiveInput.requireTriangleStructure(vertices.size,colors.size,PrimitiveInput.XY_STRIDE)
+        // Both arrays empty is the contract's legal no-op; a nonempty list was validated above.
+        if(colors.size == 0) return
+        if(!PrimitiveInput.measuresDrawable(vertices,PrimitiveInput.XY_STRIDE)) return
+        noteTriangles(KIND_FILL,vertices,PrimitiveInput.XY_STRIDE)
+        val matrix = renderParam.pose().last().pose()
+        record(KIND_FILL) { vc ->
+            PrimitiveEmit.triangles(vc,matrix,vertices,colors,false,0f,0f)
+        }
+    }
+
+    context(renderParam: GuiGraphics)
+    override fun renderTriangles(vertices: MeasureArray, colors: ColorArray, image: ImageHolder) {
+        // The structure is reported first, before the image is examined; then values are checked,
+        // and only after that is the texture resolved. A rejected call has opened no command.
+        PrimitiveInput.requireTriangleStructure(vertices.size,colors.size,PrimitiveInput.XYUV_STRIDE)
+        if(colors.size == 0) return
+        if(image.source == null) return
+        if(!primitive.readImage(image)) return
+        if(!PrimitiveInput.texturedMeasuresDrawable(vertices,primitive.size[0],primitive.size[1])) return
+        val texture = PrimitiveInput.textureOf(image.source) ?: return
+        noteTriangles(KIND_TEXTURE,vertices,PrimitiveInput.XYUV_STRIDE)
+        val width = primitive.size[0]
+        val height = primitive.size[1]
+        val matrix = renderParam.pose().last().pose()
+        record(KIND_TEXTURE, texture) { vc ->
+            PrimitiveEmit.triangles(vc,matrix,vertices,colors,true,width,height)
+        }
+    }
 
     /** The vanilla textured-quad path: batched, one tint for the whole quad. */
     context(renderParam: GuiGraphics)
-    private fun blitTexture(image: ImageHolder, rect: Rect, uv: Rect, color: Color) {
-        val location = image.texture() ?: return
-        val rect = rect.toInt().ifEmpty { return }
-        val u0 = (uv.left / image.width).toFloat()
-        val u1 = (uv.right / image.width).toFloat()
-        val v0 = (uv.top / image.height).toFloat()
-        val v1 = (uv.bottom / image.height).toFloat()
+    private fun blitTexture(
+        texture: ResourceLocation,
+        left: Int,
+        top: Int,
+        right: Int,
+        bottom: Int,
+        u0: Float,
+        u1: Float,
+        v0: Float,
+        v1: Float,
+        color: Color,
+    ) {
+        if(right <= left || bottom <= top) return
         // The vanilla path writes four corners of one quad, in this order; the replay has to keep
         // the same split, which is the one mc's own quad indices use.
         val matrix = renderParam.pose().last().pose()
@@ -900,18 +914,40 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         val green = (color.gFloat * 255f).toInt()
         val blue = (color.bFloat * 255f).toInt()
         val alpha = (color.aFloat * 255f).toInt()
-        val left = rect.left.toFloat()
-        val top = rect.top.toFloat()
-        val right = rect.right.toFloat()
-        val bottom = rect.bottom.toFloat()
-        record(KIND_TEXTURE, location) { vc ->
-            vc.vertex(matrix,left,top,0f).color(red,green,blue,alpha).uv(u0,v0).endVertex()
-            vc.vertex(matrix,left,bottom,0f).color(red,green,blue,alpha).uv(u0,v1).endVertex()
-            vc.vertex(matrix,right,bottom,0f).color(red,green,blue,alpha).uv(u1,v1).endVertex()
-            vc.vertex(matrix,right,bottom,0f).color(red,green,blue,alpha).uv(u1,v1).endVertex()
-            vc.vertex(matrix,right,top,0f).color(red,green,blue,alpha).uv(u1,v0).endVertex()
-            vc.vertex(matrix,left,top,0f).color(red,green,blue,alpha).uv(u0,v0).endVertex()
+        val l = left.toFloat()
+        val t = top.toFloat()
+        val r = right.toFloat()
+        val b = bottom.toFloat()
+        record(KIND_TEXTURE, texture) { vc ->
+            vc.vertex(matrix,l,t,0f).color(red,green,blue,alpha).uv(u0,v0).endVertex()
+            vc.vertex(matrix,l,b,0f).color(red,green,blue,alpha).uv(u0,v1).endVertex()
+            vc.vertex(matrix,r,b,0f).color(red,green,blue,alpha).uv(u1,v1).endVertex()
+            vc.vertex(matrix,r,b,0f).color(red,green,blue,alpha).uv(u1,v1).endVertex()
+            vc.vertex(matrix,r,t,0f).color(red,green,blue,alpha).uv(u1,v0).endVertex()
+            vc.vertex(matrix,l,t,0f).color(red,green,blue,alpha).uv(u0,v0).endVertex()
         }
+    }
+
+    /**
+     * The fallback image path used outside the primitive overloads (an unknown item id).
+     *
+     * It resolves through the same missing-texture rule as the primitives, then snapshots the int
+     * rectangle and normalised UV before recording.
+     */
+    context(renderParam: GuiGraphics)
+    private fun blitImage(image: ImageHolder, rect: Rect, uv: Rect, color: Color) {
+        val texture = PrimitiveInput.textureOf(image.source) ?: return
+        if(!PrimitiveInput.isDrawable(image.width) || !PrimitiveInput.isDrawable(image.height)) return
+        val width = image.width.raw.toFloat()
+        val height = image.height.raw.toFloat()
+        if(!(width > 0f) || !(height > 0f)) return
+        val target = rect.toInt().ifEmpty { return }
+        blitTexture(
+            texture,target.left,target.top,target.right,target.bottom,
+            (uv.left / image.width).toFloat(),(uv.right / image.width).toFloat(),
+            (uv.top / image.height).toFloat(),(uv.bottom / image.height).toFloat(),
+            color
+        )
     }
 
     /**
@@ -919,20 +955,11 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
      * is committed before this path is used.
      */
     context(renderParam: GuiGraphics)
-    private inline fun immediate(image: ImageHolder?, block: (VertexConsumer, Matrix4f) -> Unit) {
+    private inline fun immediate(block: (VertexConsumer, Matrix4f) -> Unit) {
         val matrix = renderParam.pose().last().pose()
         val builder = Tesselator.getInstance().builder
-        builder.begin(
-            VertexFormat.Mode.TRIANGLES,
-            if(image == null) DefaultVertexFormat.POSITION_COLOR else DefaultVertexFormat.POSITION_COLOR_TEX
-        )
-        if(image == null) {
-            RenderSystem.setShader(GameRenderer::getPositionColorShader)
-        } else {
-            val location = image.texture() ?: return
-            RenderSystem.setShader(GameRenderer::getPositionColorTexShader)
-            RenderSystem.setShaderTexture(0,location)
-        }
+        builder.begin(VertexFormat.Mode.TRIANGLES,DefaultVertexFormat.POSITION_COLOR)
+        RenderSystem.setShader(GameRenderer::getPositionColorShader)
         RenderSystem.enableBlend()
         RenderSystem.defaultBlendFunc()
         // This path is not a RenderType, so it cannot rely on the cull and depth states being
@@ -979,7 +1006,7 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
         barrier(renderParam)
         note(KIND_TEXTURE, rect)
         val item = BuiltInRegistries.ITEM.getOptional(ResourceLocation.tryParse(item))
-        if(!item.isPresent) blitTexture(ImageHolder(ImageSource.Resource("missing"), 16.px, 16.px),rect,Rect(0.px,0.px,16.px,16.px),Color.WHITE)
+        if(!item.isPresent) blitImage(ImageHolder(ImageSource.Resource(PrimitiveInput.missingTexture().toString()), 16.px, 16.px),rect,Rect(0.px,0.px,16.px,16.px),Color.WHITE)
         else stack {
             RenderSystem.disableDepthTest()
             val itemStack = item.get().defaultInstance.also {

@@ -182,7 +182,12 @@ internal object Utils: DslPlatformUtils, DslRootUtils {
             if(native == null) {
                 Minecraft.getInstance().execute {
                     if(imageMap[file] === entry) {
-                        entry.holder = ImageHolder(ImageSource.Resource("missing"),16.px,16.px)
+                        // A confirmed load failure becomes the platform's own missing texture,
+                        // still through the normal textured path.
+                        entry.holder = ImageHolder(
+                            ImageSource.Resource(PrimitiveInput.missingTexture().toString()),
+                            16.px,16.px
+                        )
                         entry.lastUsedNanos = System.nanoTime()
                     }
                 }

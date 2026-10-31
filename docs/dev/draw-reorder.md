@@ -86,6 +86,12 @@ compares complete permutations with the frozen predecessor-count scheduler, and 
 window boundaries, NaN pruning and pooled scratch reuse. Inverting overlapping translucent sheets
 is a required negative control.
 
+`PrimitiveInputTest` additionally exercises the recording-side primitive input: fixed `x, y` and
+`x, y, u, v` triangle strides, quad splits, malformed lengths, numeric rejection, missing-texture
+resolution and reuse of borrowed rects/arrays. The triangle order trace reads positions at the
+overload's stride, so textured lists do not fold UV into the traced box. See
+[primitive-input.md](primitive-input.md).
+
 `./gradlew benchmarkDrawOrder --offline` compares the frozen and optimized schedulers in one warmed
 JVM on disjoint, overlapping and row/background streams. It measures sorting, not complete frames;
 batch counts accompany medians and p95. The reference exists only in test sources.
