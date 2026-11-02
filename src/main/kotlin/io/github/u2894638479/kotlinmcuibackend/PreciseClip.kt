@@ -135,8 +135,24 @@ internal object FramebufferQuery {
         else -> null
     }
 
+    /**
+     * The bound draw framebuffer's real sample count; `GL_SAMPLE_BUFFERS > 0` yields at least two.
+     *
+     * `GL_MULTISAMPLE` is only an enable: it can be on while the bound images have no sample
+     * buffer. `GL_SAMPLES`/`GL_SAMPLE_BUFFERS` describe the framebuffer itself, so they also cover
+     * multisampled texture attachments, whose own target is not queryable as `GL_TEXTURE_2D`.
+     * The caller reads this while the destination is already the draw framebuffer.
+     */
+    fun samples(): Int {
+        val buffers = GL11.glGetInteger(GL_SAMPLE_BUFFERS)
+        val samples = GL11.glGetInteger(GL_SAMPLES)
+        return if(buffers > 0) maxOf(samples,2) else maxOf(samples,0)
+    }
+
     private const val DEPTH24_STENCIL8 = 0x88F0
     private const val DEPTH32F_STENCIL8 = 0x8CAD
+    private const val GL_SAMPLE_BUFFERS = 0x80A0
+    private const val GL_SAMPLES = 0x80A9
 }
 
 /**
@@ -601,14 +617,26 @@ private class RasterState(
  *
  * One CPU stack holds the cumulative clip of every active scope. An empty scope installs a
  * zero-size scissor so the block still runs exactly once but no native or recorded draw can reach
- * a pixel. An exact integer rectangle stays on the hardware scissor; everything else uses an owned
- * stencil target, shared by all nested scopes, which is seeded from and copied back to the real
+ * a pixel. An integral axis-aligned rectangle uses the hardware scissor directly. A fractional
+ * axis-aligned rectangle keeps its exact floating-point geometry for later intersections and uses
+ * the same hardware scissor whenever its pixel-centre set provably equals an integer box on the
+ * live single-sample destination; otherwise, and for every rotated or sheared polygon, it uses an
+ * owned stencil target shared by all nested scopes, seeded from and copied back to the real
  * destination. The stencil mask is the flattened intersection polygon, so nesting depth is bounded
  * by the CPU polygon, not by stencil bits.
+ *
+ * The logical [ClipShape] and the raster strategy are separate values. A fractional rectangle
+ * whose scissor cannot be proven is still an [ClipShape.AxisRect]; only its install uses a mask.
  */
 internal object PreciseClip {
+    /** How the innermost cumulative clip is actually enforced on the live destination. */
+    private enum class Raster { SCISSOR, STENCIL }
+
     private class Scope(
         val shape: ClipShape,
+        val raster: Raster,
+        /** The integer box installed for [Raster.SCISSOR]; null when the scope installs a mask. */
+        val rasterScissor: ClipRect?,
         val scissorEnabled: Boolean,
         val scissor: IntArray,
     )
@@ -685,18 +713,47 @@ internal object PreciseClip {
     fun begin(quad: ClipPolygon?): ClipShape {
         val parent = if(scopes.isEmpty()) externalShape() else scopes.last().shape
         var shape = ClipGeometry.intersect(parent,quad)
-        // `target` is retained storage; `outer` is the live target session. A new outermost
-        // polygon scope must seed and bind even when the storage was reused from an earlier scope.
-        if(shape is ClipShape.Polygon && outer == null) {
-            if(!ensureTarget()) shape = ClipShape.Empty
+        var raster = Raster.SCISSOR
+        var rasterScissor: ClipRect? = null
+        var destinationHeight = -1
+        if(shape is ClipShape.AxisRect) {
+            // The raster choice belongs to this install, not to the shape: a later scope must
+            // still intersect against the exact fractional edges.
+            val destination = destinationInfo()
+            val scissor = if(destination == null || FramebufferQuery.samples() > 1) {
+                null
+            } else {
+                destinationHeight = destination.height
+                ClipGeometry.axisRectScissor(
+                    shape.rect,subpixelBits(),destination.width,destination.height
+                )
+            }
+            if(scissor != null) {
+                rasterScissor = scissor
+            } else {
+                raster = Raster.STENCIL
+            }
+        } else if(shape is ClipShape.Polygon) {
+            raster = Raster.STENCIL
+        }
+        // `target` is retained storage; `outer` is the live target session. A new outermost mask
+        // scope must seed and bind even when the storage was reused from an earlier scope, and a
+        // scissor-only fractional entry must not create a target at all.
+        if(raster == Raster.STENCIL && outer == null) {
+            if(!ensureTarget()) {
+                shape = ClipShape.Empty
+                raster = Raster.SCISSOR
+                rasterScissor = null
+            }
         }
         val scissorEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST)
         val scissor = IntArray(4)
         intScratch.clear()
         GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX,intScratch)
         for(index in 0..3) scissor[index] = intScratch.get(index)
-        scopes.add(Scope(shape,scissorEnabled,scissor))
-        install(shape)
+        val scope = Scope(shape,raster,rasterScissor,scissorEnabled,scissor)
+        scopes.add(scope)
+        install(scope,destinationHeight)
         return shape
     }
 
@@ -715,10 +772,16 @@ internal object PreciseClip {
             return
         }
         restoreScissor(scope.scissorEnabled,scope.scissor)
-        val parent = scopes.last()
-        if(scope.shape is ClipShape.Polygon) {
-            if(parent.shape is ClipShape.Polygon) installMask(parent.shape.polygon)
-            else clearStencil()
+        if(scope.raster != Raster.STENCIL) return
+        // Only the nearest ancestor that owns a stencil mask describes the stencil image that must
+        // be reinstalled. A nearer scissor-only ancestor keeps contributing through GL_SCISSOR_TEST,
+        // which restoreScissor has just restored. Clearing the stencil here instead would also
+        // erase an outer polygon's mask and let the rest of that scope draw unclipped.
+        val maskAncestor = scopes.lastOrNull { it.raster == Raster.STENCIL }
+        if(maskAncestor == null) {
+            clearStencil()
+        } else {
+            installMask(maskPolygon(maskAncestor.shape))
         }
     }
 
@@ -761,12 +824,54 @@ internal object PreciseClip {
         return true
     }
 
-    private fun install(shape: ClipShape) {
-        when(shape) {
-            is ClipShape.Empty -> setScissor(0,0,0,0)
-            is ClipShape.Scissor -> setScissor(shape.rect.left,shape.rect.top,shape.rect.width,shape.rect.height)
+    private fun install(scope: Scope, destinationHeight: Int) {
+        when(val shape = scope.shape) {
+            is ClipShape.Empty -> setScissor(0,0,0,0,destinationHeight)
+            is ClipShape.Scissor ->
+                setScissor(shape.rect.left,shape.rect.top,shape.rect.width,shape.rect.height,destinationHeight)
+            is ClipShape.AxisRect -> {
+                if(scope.raster == Raster.SCISSOR) {
+                    val rect = scope.rasterScissor
+                        ?: error("a scissor raster without an integer box")
+                    setScissor(rect.left,rect.top,rect.width,rect.height,destinationHeight)
+                } else {
+                    installMask(maskPolygon(shape))
+                }
+            }
             is ClipShape.Polygon -> installMask(shape.polygon)
         }
+    }
+
+    /** The stencil-mask outline of a shape that needs one. */
+    private fun maskPolygon(shape: ClipShape): ClipPolygon {
+        val polygon = when(shape) {
+            is ClipShape.Polygon -> shape.polygon
+            is ClipShape.AxisRect -> ClipPolygon().also {
+                it.add(shape.rect.left,shape.rect.top)
+                it.add(shape.rect.right,shape.rect.top)
+                it.add(shape.rect.right,shape.rect.bottom)
+                it.add(shape.rect.left,shape.rect.bottom)
+            }
+            is ClipShape.Scissor, is ClipShape.Empty -> ClipPolygon()
+        }
+        return polygon
+    }
+
+    /** The live destination's attachment formats and size, including its actual sample count. */
+    private fun destinationInfo(): FramebufferInfo? {
+        val framebuffer = GL11.glGetInteger(GL30.GL_DRAW_FRAMEBUFFER_BINDING)
+        return FramebufferQuery.read(framebuffer)
+    }
+
+    /**
+     * The device's vertex subpixel precision, floored at four bits.
+     *
+     * The value only widens the conservative scissor fallback; a driver that reports something
+     * outside the supported range falls back to the four-bit guard, never to a narrower one.
+     */
+    private fun subpixelBits(): Int {
+        val bits = GL11.glGetInteger(GL11.GL_SUBPIXEL_BITS)
+        return if(bits in 4..16) bits else 4
     }
 
     /**
@@ -851,10 +956,17 @@ internal object PreciseClip {
         return FramebufferQuery.read(framebuffer)?.height ?: 0
     }
 
-    private fun setScissor(left: Int, top: Int, width: Int, height: Int) {
+    /**
+     * Installs a top-left-origin integer clip as the hardware scissor.
+     *
+     * [knownHeight] is the destination height read for this same entry when the raster decision
+     * already queried the destination, so the fractional path does not pay for the same attachment
+     * query twice. A negative value asks for the live framebuffer height.
+     */
+    private fun setScissor(left: Int, top: Int, width: Int, height: Int, knownHeight: Int = -1) {
         // A retained target from an earlier scope is not the current destination. Query the live
         // framebuffer so an axis-only scope on a resized destination gets the right bottom edge.
-        val destinationHeight = currentFramebufferHeight()
+        val destinationHeight = if(knownHeight > 0) knownHeight else currentFramebufferHeight()
         if(destinationHeight <= 0 || width <= 0 || height <= 0) {
             GlStateManager._enableScissorTest()
             GlStateManager._scissorBox(0,0,0,0)

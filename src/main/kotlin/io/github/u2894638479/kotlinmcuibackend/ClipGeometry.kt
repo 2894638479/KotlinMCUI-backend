@@ -100,45 +100,54 @@ internal class ClipPolygon {
     }
 
     /**
-     * Whether this polygon is exactly an integer, axis-aligned rectangle.
+     * This polygon as an exact axis-aligned rectangle, or null.
      *
-     * That is the only case the hardware scissor can replace the stencil: its half-open integer
-     * test then covers exactly the pixel centres the polygon covers. Fractional or rotated edges
-     * stay on the stencil path, so a scissor is never a bounding-box approximation.
+     * The polygon is recognised by its ordered edges, never by comparing its vertices with a
+     * bounding box: consecutive vertices must share exactly one coordinate bit-for-bit, the four
+     * edges must alternate horizontal and vertical, and the vertices must be the four distinct
+     * combinations of two x and two y values. A bowtie, a repeated corner, a shear or any rotation
+     * therefore fails even when its bounding box is identical, and no epsilon can turn a slightly
+     * rotated square into a scissor.
+     *
+     * Unlike an integer rectangle this keeps the projected floating-point edges. A later scope
+     * intersects against these exact values; only the raster install may turn them into an
+     * integer scissor.
      */
-    fun asIntegerRect(): ClipRect? {
+    fun asAxisRect(): ClipRectF? {
         if(count != 4) return null
-        var minX = Long.MAX_VALUE
-        var minY = Long.MAX_VALUE
-        var maxX = Long.MIN_VALUE
-        var maxY = Long.MIN_VALUE
-        for(index in 0 until count) {
-            val x = xs[index].toDouble()
-            val y = ys[index].toDouble()
-            if(!x.isFinite() || !y.isFinite()) return null
-            val rx = Math.round(x)
-            val ry = Math.round(y)
-            if(abs(x - rx.toDouble()) > AXIS_EPSILON || abs(y - ry.toDouble()) > AXIS_EPSILON) return null
-            // A scissor is an int rectangle; a projected polygon outside that range (a very large
-            // finite clip, for example) must stay on the stencil path rather than wrap.
-            if(rx < Int.MIN_VALUE.toLong() || rx > Int.MAX_VALUE.toLong()) return null
-            if(ry < Int.MIN_VALUE.toLong() || ry > Int.MAX_VALUE.toLong()) return null
-            if(rx < minX) minX = rx
-            if(rx > maxX) maxX = rx
-            if(ry < minY) minY = ry
-            if(ry > maxY) maxY = ry
+        for(index in 0 until 4) {
+            if(!xs[index].isFinite() || !ys[index].isFinite()) return null
         }
-        if(maxX <= minX || maxY <= minY) return null
-        if(maxX - minX > Int.MAX_VALUE.toLong() || maxY - minY > Int.MAX_VALUE.toLong()) return null
-        // A rectangle's four vertices are exactly the four bounding-box corners, once each.
-        for(index in 0 until count) {
-            val x = xs[index].toDouble()
-            val y = ys[index].toDouble()
-            val onVertical = abs(x - minX.toDouble()) <= AXIS_EPSILON || abs(x - maxX.toDouble()) <= AXIS_EPSILON
-            val onHorizontal = abs(y - minY.toDouble()) <= AXIS_EPSILON || abs(y - maxY.toDouble()) <= AXIS_EPSILON
-            if(!onVertical || !onHorizontal) return null
+        // Exactly two x values and two y values, each occurring twice. Two identical values (or a
+        // repeated corner) leave a single distinct value and fail here.
+        val firstX = xs[0]
+        var secondX = Float.NaN
+        for(index in 1 until 4) if(xs[index] != firstX) { secondX = xs[index]; break }
+        if(secondX.isNaN()) return null
+        if(xs.count { it == firstX } != 2 || xs.count { it == secondX } != 2) return null
+        val firstY = ys[0]
+        var secondY = Float.NaN
+        for(index in 1 until 4) if(ys[index] != firstY) { secondY = ys[index]; break }
+        if(secondY.isNaN()) return null
+        if(ys.count { it == firstY } != 2 || ys.count { it == secondY } != 2) return null
+        // The four vertices must be four distinct combinations, each exactly once.
+        for(index in 0 until 4) for(other in index + 1 until 4) {
+            if(xs[index] == xs[other] && ys[index] == ys[other]) return null
         }
-        return ClipRect(minX.toInt(),minY.toInt(),maxX.toInt(),maxY.toInt())
+        // Every edge is exactly horizontal or exactly vertical, and neighbouring edges alternate.
+        // This is what rejects a bowtie traversal of the same four corners.
+        val vertical = BooleanArray(4)
+        for(index in 0 until 4) {
+            val next = if(index == 3) 0 else index + 1
+            val shareX = xs[index] == xs[next]
+            val shareY = ys[index] == ys[next]
+            if(shareX == shareY) return null
+            vertical[index] = shareX
+        }
+        for(index in 0 until 4) if(vertical[index] == vertical[(index + 1) and 3]) return null
+        return ClipRectF(
+            minOf(firstX,secondX),minOf(firstY,secondY),maxOf(firstX,secondX),maxOf(firstY,secondY)
+        )
     }
 
     private fun ensure(needed: Int) {
@@ -151,20 +160,58 @@ internal class ClipPolygon {
 
     private companion object {
         const val INITIAL_POINTS = 16
-        const val AXIS_EPSILON = 1e-3f
     }
 }
 
-/** An integer, top-left-origin rectangle, already validated to have positive extent. */
+/** An exact, floating-point rectangle in framebuffer pixels, top-left origin. */
+internal class ClipRectF(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+    val width get() = right - left
+    val height get() = bottom - top
+
+    /**
+     * This rectangle as an integer scissor, only when every edge is exactly integral.
+     *
+     * A non-integral edge is deliberately not rounded: the rounded corner would become the logical
+     * parent a later scope intersects against, which is the bounding-box approximation the stencil
+     * path exists to avoid. [ClipGeometry.axisRectScissor] converts the raster pixel set instead
+     * and leaves this geometry untouched.
+     */
+    fun asIntegerRect(): ClipRect? {
+        if(!integral(left) || !integral(top) || !integral(right) || !integral(bottom)) return null
+        // A scissor is an int rectangle; a projected rectangle outside that range (a very large
+        // finite clip, for example) must stay an AxisRect rather than wrap. Its raster conversion
+        // clamps to the destination, which is where the geometry is clipped anyway.
+        if(right.toDouble() - left.toDouble() > Int.MAX_VALUE.toDouble()) return null
+        if(bottom.toDouble() - top.toDouble() > Int.MAX_VALUE.toDouble()) return null
+        return ClipRect(left.toInt(),top.toInt(),right.toInt(),bottom.toInt())
+    }
+
+    private fun integral(value: Float): Boolean {
+        if(!value.isFinite()) return false
+        val wide = value.toDouble()
+        if(wide < Int.MIN_VALUE.toDouble() || wide > Int.MAX_VALUE.toDouble()) return false
+        return wide == Math.floor(wide)
+    }
+}
+
+/** An integer, top-left-origin rectangle, already validated to have non-negative extent. */
 internal class ClipRect(val left: Int, val top: Int, val right: Int, val bottom: Int) {
     val width get() = right - left
     val height get() = bottom - top
 }
 
-/** The cumulative clip of a scope: empty, a hardware scissor, or a stencil polygon. */
+/**
+ * The cumulative clip of a scope: empty, a hardware scissor, an exact fractional axis rectangle,
+ * or a stencil polygon.
+ *
+ * [AxisRect] is pure geometry. Whether it is installed as a scissor or as a stencil mask is a
+ * separate raster decision made by [PreciseClip] against the live destination; deciding it here
+ * would let a GL sample count leak into the value later scopes intersect against.
+ */
 internal sealed class ClipShape {
     object Empty : ClipShape()
     class Scissor(val rect: ClipRect) : ClipShape()
+    class AxisRect(val rect: ClipRectF) : ClipShape()
     class Polygon(val polygon: ClipPolygon) : ClipShape()
 }
 
@@ -303,9 +350,14 @@ internal object ClipGeometry {
      * The exact intersection of a parent clip and a new projected quad.
      *
      * A null parent means "no clip yet", which is the outermost scope. The result is `Empty` when
-     * the polygons do not meet, a `Scissor` when the intersection is exactly an integer rectangle,
-     * and the flattened convex polygon otherwise. No vertex-count cap or approximation is applied:
-     * storage grows to the real number of edges in the half-plane intersection.
+     * the polygons do not meet, a `Scissor` when the intersection is exactly an integral
+     * axis-aligned rectangle, an `AxisRect` when it is an exactly axis-aligned but fractional
+     * rectangle, and the flattened convex polygon otherwise. No vertex-count cap or approximation
+     * is applied: storage grows to the real number of edges in the half-plane intersection.
+     *
+     * An `AxisRect` parent is intersected against its exact floating-point edges. Rounding it to
+     * the raster scissor's integers first would let a rotated child intersect against a slightly
+     * different region than the one the parent actually drew.
      */
     fun intersect(parent: ClipShape?, quad: ClipPolygon?): ClipShape {
         if(quad == null || quad.isEmpty) return ClipShape.Empty
@@ -319,10 +371,14 @@ internal object ClipGeometry {
                 val rect = parent.rect
                 if(rect.width <= 0 || rect.height <= 0) return ClipShape.Empty
                 val painter = ClipPolygon()
-                painter.add(rect.left.toFloat(),rect.top.toFloat())
-                painter.add(rect.right.toFloat(),rect.top.toFloat())
-                painter.add(rect.right.toFloat(),rect.bottom.toFloat())
-                painter.add(rect.left.toFloat(),rect.bottom.toFloat())
+                addRect(painter,rect.left.toFloat(),rect.top.toFloat(),rect.right.toFloat(),rect.bottom.toFloat())
+                if(!clip(subject,quad,painter)) return ClipShape.Empty
+            }
+            is ClipShape.AxisRect -> {
+                val rect = parent.rect
+                if(!(rect.right > rect.left) || !(rect.bottom > rect.top)) return ClipShape.Empty
+                val painter = ClipPolygon()
+                addRect(painter,rect.left,rect.top,rect.right,rect.bottom)
                 if(!clip(subject,quad,painter)) return ClipShape.Empty
             }
             is ClipShape.Polygon -> {
@@ -330,9 +386,91 @@ internal object ClipGeometry {
             }
         }
         if(subject.isEmpty) return ClipShape.Empty
-        val rect = subject.asIntegerRect()
-        if(rect != null) return ClipShape.Scissor(rect)
+        val axis = subject.asAxisRect()
+        if(axis != null) {
+            val integral = axis.asIntegerRect()
+            return if(integral != null) ClipShape.Scissor(integral) else ClipShape.AxisRect(axis)
+        }
         return ClipShape.Polygon(subject)
+    }
+
+    /**
+     * The integer pixel set [rect] covers on a single-sample, hard-clipped destination, or null
+     * when that set cannot be proven equal to the hardware scissor.
+     *
+     * A single-sample stencil mask covers a pixel exactly when its centre is inside the rectangle,
+     * with the left/top edges inclusive and the right/bottom edges exclusive. The integer index of
+     * such an edge is therefore `ceil(edge - 0.5)`, which equals `round(edge)` away from a half.
+     * Two ambiguities are rejected rather than guessed:
+     *
+     * - An edge exactly half-way through a pixel puts the centre on the boundary, where the
+     *   rasteriser's fill rule decides. The guard rejects every edge within the guard distance of
+     *   a pixel centre, so such shapes keep the stencil path.
+     * - The GPU snaps vertices to its subpixel grid, which can move an edge by up to half a
+     *   subpixel unit (queried from `GL_SUBPIXEL_BITS`, floored at four bits). Edges closer than
+     *   that to a centre cannot be proven to land on the same side, so they also keep the stencil
+     *   path. The guard additionally never drops below 1/64 px and includes a float-roundtrip term
+     *   for the mask shader's removal of the viewport offset/scale and the GL viewport transform.
+     *   That term grows with the destination extent: at 4K it is a few thousandths of a pixel and
+     *   the 1/64 px floor dominates, while a very large framebuffer makes the near-centre band
+     *   wider instead of trusting a float NDC round trip that cannot be proven.
+     *
+     * Edges outside the destination are clamped before the guard is evaluated: geometry is clipped
+     * at the viewport, so an off-screen edge cannot change which destination pixels are covered,
+     * and clamping keeps a huge finite coordinate from overflowing the `Int` conversion or
+     * inflating the ulp term.
+     *
+     * This is a pure function so the ordinary JVM tests drive the same conversion. A null result
+     * does not mean empty; the caller must install the exact stencil mask. A non-null result with
+     * `left == right` or `top == bottom` is a proven-empty pixel set: the shape is still valid
+     * geometry for later intersections, so the block still runs and nested scopes still intersect
+     * against it.
+     */
+    fun axisRectScissor(rect: ClipRectF, subpixelBits: Int, width: Int, height: Int): ClipRect? {
+        if(width <= 0 || height <= 0) return null
+        val left = rect.left.toDouble()
+        val top = rect.top.toDouble()
+        val right = rect.right.toDouble()
+        val bottom = rect.bottom.toDouble()
+        if(!left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) return null
+        if(!(right > left) || !(bottom > top)) return null
+        val x0 = edgeIndex(left,width,subpixelBits) ?: return null
+        val x1 = edgeIndex(right,width,subpixelBits) ?: return null
+        val y0 = edgeIndex(top,height,subpixelBits) ?: return null
+        val y1 = edgeIndex(bottom,height,subpixelBits) ?: return null
+        return ClipRect(x0,y0,x1,y1)
+    }
+
+    private fun edgeIndex(edge: Double, limit: Int, subpixelBits: Int): Int? {
+        val clamped = edge.coerceIn(-1.0,limit + 1.0)
+        val shifted = clamped - 0.5
+        val nearest = Math.rint(shifted)
+        if(abs(shifted - nearest) <= guard(subpixelBits,clamped,limit)) return null
+        return Math.ceil(shifted).coerceIn(0.0,limit.toDouble()).toInt()
+    }
+
+    /**
+     * Half a subpixel unit (floored at four bits), at least 1/64 px, plus the float coordinate and
+     * float-NDC/viewport round-trip slack for this destination extent.
+     */
+    private fun guard(subpixelBits: Int, coordinate: Double, extent: Int): Double {
+        val bits = if(subpixelBits in MIN_SUBPIXEL_BITS..MAX_SUBPIXEL_BITS) subpixelBits else MIN_SUBPIXEL_BITS
+        val snap = Math.scalb(1.0,-bits) * 0.5
+        val ulp = Math.ulp(coordinate.toFloat()).toDouble()
+        // drawMask converts framebuffer pixels to float NDC and the viewport maps them back. The
+        // absolute error is bounded by a few float epsilons times the destination scale and the
+        // represented coordinate; the factor below is deliberately larger than the two round trips
+        // need and also covers a viewport offset of the same order.
+        val roundTripScale = extent.toDouble() + abs(coordinate)
+        val ndcRoundTrip = NDC_ROUNDTRIP_UNITS * roundTripScale * Math.ulp(1.0f).toDouble()
+        return maxOf(snap,MIN_GUARD_PIXELS) + ULP_GUARD * ulp + ndcRoundTrip
+    }
+
+    private fun addRect(polygon: ClipPolygon, left: Float, top: Float, right: Float, bottom: Float) {
+        polygon.add(left,top)
+        polygon.add(right,top)
+        polygon.add(right,bottom)
+        polygon.add(left,bottom)
     }
 
     /** Sutherland-Hodgman against a convex, positively oriented clip polygon. */
@@ -470,4 +608,11 @@ internal object ClipGeometry {
     )
     private const val INTERSECTION_EPSILON = 1e-6
     private const val DUPLICATE_EPSILON = 1e-6
+    private const val MIN_SUBPIXEL_BITS = 4
+    private const val MAX_SUBPIXEL_BITS = 16
+    /** The smallest dead band around a pixel centre, in pixels, independent of the driver. */
+    private const val MIN_GUARD_PIXELS = 1.0 / 64.0
+    private const val ULP_GUARD = 8.0
+    /** Conservative float-epsilon multiplier for a pixel -> float NDC -> GL viewport round trip. */
+    private const val NDC_ROUNDTRIP_UNITS = 16.0
 }

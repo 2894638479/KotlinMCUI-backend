@@ -164,11 +164,133 @@ class ClipGeometryTest {
     }
 
     @Test
-    fun `a fractional or rotated intersection never rounds to a scissor`() {
+    fun `a fractional axis rectangle keeps float edges and a rotated one stays a polygon`() {
         val fractional = project(10.5f,10.5f,90.5f,90.5f)
-        assertIs<ClipShape.Polygon>(ClipGeometry.intersect(null,fractional),"fractional edges are not exact scissors")
+        val axis = assertIs<ClipShape.AxisRect>(ClipGeometry.intersect(null,fractional))
+        assertEquals(10.5f,axis.rect.left)
+        assertEquals(10.5f,axis.rect.top)
+        assertEquals(90.5f,axis.rect.right)
+        assertEquals(90.5f,axis.rect.bottom)
         val rotated = project(20f,20f,100f,100f,Matrix4f().rotateZ(0.3f))
         assertIs<ClipShape.Polygon>(ClipGeometry.intersect(null,rotated))
+    }
+
+    @Test
+    fun `nested scopes intersect against the exact fractional parent not its raster box`() {
+        // The parent's left edge is 10.4, which a rounded raster scissor would turn into 10. The
+        // child diamond covers x=10.2 at its centre row, so a rounded parent would leak that area.
+        val parent = project(10.4f,10.4f,100.6f,100.6f)
+        val diamond = project(4f,4f,124f,124f,rotated(64f,64f,Math.PI.toFloat() / 4f))
+        val shape = ClipGeometry.intersect(ClipGeometry.intersect(null,parent),diamond)
+        val polygon = assertIs<ClipShape.Polygon>(shape).polygon
+        assertFalse(inside(polygon,10.2f,64f),"a rounded parent would include this pixel column")
+        assertTrue(inside(polygon,10.6f,64f),"the exact fractional parent includes this column")
+        assertFalse(inside(polygon,100.9f,64f),"a rounded parent would include this column")
+        assertTrue(inside(polygon,100.4f,64f),"the exact fractional parent includes this column")
+
+        // A fractional child fully inside a rotated parent keeps the child's exact edges.
+        val rotatedParent = project(0f,0f,128f,128f,rotated(64f,64f,0.2f))
+        val child = project(20.25f,20.25f,100.75f,100.75f)
+        val contained = ClipGeometry.intersect(ClipGeometry.intersect(null,rotatedParent),child)
+        val axis = assertIs<ClipShape.AxisRect>(contained)
+        assertEquals(20.25f,axis.rect.left)
+        assertEquals(100.75f,axis.rect.right)
+    }
+
+    @Test
+    fun `a tiny fractional rectangle stays valid geometry even when it covers no pixel centre`() {
+        val tiny = project(10.1f,10.1f,10.4f,10.4f)
+        val shape = ClipGeometry.intersect(null,tiny)
+        val axis = assertIs<ClipShape.AxisRect>(shape)
+        assertEquals(10.1f,axis.rect.left)
+        // The raster set is provably empty, but the scope is not: later scopes still intersect
+        // against these float edges.
+        val raster = ClipGeometry.axisRectScissor(axis.rect,8,128,128)
+        assertNotNull(raster)
+        assertEquals(0,raster.width)
+        assertEquals(0,raster.height)
+        val enclosing = ClipGeometry.intersect(shape,project(0f,0f,128f,128f))
+        val stillTiny = assertIs<ClipShape.AxisRect>(enclosing)
+        assertEquals(10.1f,stillTiny.rect.left)
+        // A child inside the tiny rectangle is still a rectangle with the tiny extent.
+        val inner = ClipGeometry.intersect(shape,project(10.2f,10.2f,10.3f,10.3f))
+        assertIs<ClipShape.AxisRect>(inner)
+        // A child that misses it becomes empty, with the existing empty semantics.
+        assertIs<ClipShape.Empty>(ClipGeometry.intersect(shape,project(20f,20f,30f,30f)))
+    }
+
+    @Test
+    fun `near axis rotations shears bowties and repeated corners are never rectangles`() {
+        // 1e-4 px of corner displacement: far below the old 1e-3 bounding-box epsilon.
+        val almost = project(20.5f,20.5f,100.5f,100.5f,rotated(60f,60f,0.000001f))
+        assertIs<ClipShape.Polygon>(ClipGeometry.intersect(null,almost),"a tiny rotation is not a rectangle")
+        val sheared = project(20.5f,20.5f,100.5f,100.5f,Matrix4f().m10(0.00001f))
+        assertIs<ClipShape.Polygon>(ClipGeometry.intersect(null,sheared),"a tiny shear is not a rectangle")
+
+        fun polygon(vararg points: Float): ClipPolygon {
+            val result = ClipPolygon()
+            for(index in points.indices step 2) result.add(points[index],points[index + 1])
+            return result
+        }
+        assertNull(polygon(10f,10f, 50f,50f, 50f,10f, 10f,50f).asAxisRect(),"bowtie")
+        assertNull(polygon(10f,10f, 10f,10f, 50f,10f, 50f,50f).asAxisRect(),"repeated corner")
+        assertNull(polygon(10f,10f, 50f,10f, 50f,50f, 10f,50f, 10f,10f).asAxisRect(),"not four vertices")
+        assertNotNull(polygon(10f,10f, 50f,10f, 50f,50f, 10f,50f).asAxisRect(),"a plain rectangle")
+        // The same four corners in a bowtie order have the identical bounding box and area sign,
+        // so only the ordered-edge check can reject them.
+        assertNull(polygon(10f,10f, 50f,50f, 50f,10f, 10f,50f).asAxisRect())
+        // Ordered near-axis parallelogram from the review checklist: the first edge is exactly
+        // horizontal, but the right edge is not exactly vertical. A loose tolerance would turn
+        // this into its bbox; exact represented-coordinate edges must keep it a polygon.
+        assertNull(
+            polygon(
+                10.4994f,0.25f, 5000.25f,0.25f, 5000.2509f,200.25f, 10.5003f,200.25f
+            ).asAxisRect(),
+            "a near-axis ordered parallelogram is not a represented rectangle"
+        )
+    }
+
+    @Test
+    fun `a near integer parent keeps its exact float edge for a rotated child`() {
+        val parent = project(20.0001f,20.0001f,100.0001f,100.0001f)
+        val axis = assertIs<ClipShape.AxisRect>(ClipGeometry.intersect(null,parent))
+        assertEquals(20.0001f,axis.rect.left)
+        assertNull(axis.rect.asIntegerRect(),"a near-integer rectangle must not round its logical geometry")
+        val diamond = project(4f,4f,124f,124f,rotated(64f,64f,Math.PI.toFloat() / 4f))
+        val shape = ClipGeometry.intersect(ClipGeometry.intersect(null,parent),diamond)
+        val polygon = assertIs<ClipShape.Polygon>(shape).polygon
+        val bounds = polygon.bounds()
+        assertEquals(20.0001f,bounds[0],1e-4f,"the child intersects the parent's exact float edge")
+        assertTrue(bounds[0] > 20.00005f,"the edge was not rounded to the nearby integer")
+    }
+
+    @Test
+    fun `huge finite rectangle edges clamp to the destination instead of wrapping`() {
+        val huge = ClipRectF(-1e30f,-1e30f,1e30f,1e30f)
+        val covered = assertNotNull(ClipGeometry.axisRectScissor(huge,8,128,128))
+        assertEquals(0,covered.left)
+        assertEquals(0,covered.top)
+        assertEquals(128,covered.right)
+        assertEquals(128,covered.bottom)
+
+        val farRight = ClipRectF(1e30f,10f,2e30f,20f)
+        val none = assertNotNull(ClipGeometry.axisRectScissor(farRight,8,128,128))
+        assertEquals(none.left,none.right,"an off-screen rectangle has an empty pixel set")
+        val farLeft = ClipRectF(-2e30f,10f,-1e30f,20f)
+        val noneLeft = assertNotNull(ClipGeometry.axisRectScissor(farLeft,8,128,128))
+        assertEquals(noneLeft.left,noneLeft.right,"an off-screen rectangle has an empty pixel set")
+
+        // Negative coordinates that partly overlap the destination are clipped to it.
+        val negative = ClipRectF(-10.4f,-20.4f,40.4f,30.4f)
+        val clipped = assertNotNull(ClipGeometry.axisRectScissor(negative,4,128,128))
+        assertEquals(0,clipped.left)
+        assertEquals(0,clipped.top)
+        assertEquals(40,clipped.right)
+        assertEquals(30,clipped.bottom)
+        // The exact negative geometry is still what the scope keeps.
+        val shape = ClipGeometry.intersect(null,project(-10.4f,-20.4f,40.4f,30.4f))
+        val axis = assertIs<ClipShape.AxisRect>(shape)
+        assertEquals(-10.4f,axis.rect.left)
     }
 
     @Test

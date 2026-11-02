@@ -25,11 +25,14 @@ import java.nio.ByteBuffer
 import java.nio.FloatBuffer
 import kotlin.math.abs
 import kotlin.math.floor
+import kotlin.math.nextDown
+import kotlin.math.nextUp
 import kotlin.math.roundToInt
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertIs
 import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -846,6 +849,530 @@ class GradientGpuTest {
             assertBytes(gpu.pixel(pixels,4,4),intArrayOf(0,255,0,255),"following draw outside both clips, throw=$throwFromChild",2)
             assertEquals(0,PreciseClip.depth)
         }
+    }
+
+    @Test
+    fun `fractional axis clip is a hardware scissor and matches the pixel centres`() {
+        val gpu = harness()
+        val red = f(255,0,0,255)
+        println(
+            "CLIP SCISSOR subpixelBits=${GL11.glGetInteger(GL11.GL_SUBPIXEL_BITS)} guardFloorPixels=" +
+                (1.0 / 64.0)
+        )
+        // Every edge sits at the same fractional offset. .0/.25/.75 are clear of the guard and
+        // must take the scissor; .49/.5/.51 and the two neighbours of .5 are ambiguous and must
+        // keep the exact stencil path on every device.
+        val cases = listOf(
+            0f to true,
+            0.25f to true,
+            0.49f to false,
+            0.5f to false,
+            0.5f.nextUp() to false,
+            0.5f.nextDown() to false,
+            0.51f to false,
+            0.75f to true,
+        )
+        for((fraction,expectFast) in cases) {
+            gpu.resetManagedState()
+            gpu.clearScene(transparent,0.7f)
+            val left = 20f + fraction
+            val top = 20f + fraction
+            val right = 100f + fraction
+            val bottom = 100f + fraction
+            val quad = assertNotNull(gpu.clipQuad(left,top,right,bottom),"projection at $fraction")
+            var fast = false
+            var scissorEnabled = false
+            val box = IntArray(4)
+            runClipped(quad,{}) {
+                fast = PreciseClip.activeTarget == null
+                scissorEnabled = GL11.glIsEnabled(GL11.GL_SCISSOR_TEST)
+                val buffer = BufferUtils.createIntBuffer(4)
+                GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX,buffer)
+                buffer.get(box)
+                gpu.drawNativeQuad(0f,0f,128f,128f,red,writeDepth = true)
+            }
+            assertEquals(expectFast,fast,"selection at fraction $fraction: ${PreciseClip.lastFailure}")
+            assertNull(PreciseClip.lastFailure)
+            assertEquals(0,PreciseClip.depth)
+            gpu.finish()
+            val pixels = gpu.readSceneColor()
+            val depth = gpu.readSceneDepth()
+
+            if(fast) {
+                assertTrue(scissorEnabled,"a scissor-only scope must enable the scissor test")
+                val l = floor(left.toDouble() + 0.5).toInt()
+                val r = floor(right.toDouble() + 0.5).toInt()
+                val t = floor(top.toDouble() + 0.5).toInt()
+                val b = floor(bottom.toDouble() + 0.5).toInt()
+                assertTrue(
+                    box.contentEquals(intArrayOf(l,128 - b,r - l,b - t)),
+                    "installed scissor at $fraction: ${box.toList()}"
+                )
+                // Every real pixel, including the edge rows and columns, must follow the
+                // pixel-centre rule. Interior-only probes would miss an off-by-one edge.
+                for(y in 0 until gpu.height) for(x in 0 until gpu.width) {
+                    val covered = x + 0.5 >= left.toDouble() && x + 0.5 < right.toDouble() &&
+                        y + 0.5 >= top.toDouble() && y + 0.5 < bottom.toDouble()
+                    if(covered) {
+                        assertBytes(gpu.pixel(pixels,x,y),intArrayOf(255,0,0,255),"covered $x,$y at $fraction",2)
+                    } else {
+                        assertBytes(gpu.pixel(pixels,x,y),intArrayOf(0,0,0,0),"uncovered $x,$y at $fraction",0)
+                    }
+                }
+                assertEquals(0.5f,depthAt(gpu,depth,64,64),1e-3f,"inside depth at $fraction")
+                assertEquals(0.7f,depthAt(gpu,depth,4,4),1e-3f,"outside depth at $fraction")
+            } else {
+                assertFalse(scissorEnabled,"an ambiguous edge must not fall back to a scissor")
+                // A pixel centre exactly on an edge is the rasteriser's decision, so compare the
+                // unambiguous pixels around it; the mask itself is compared directly elsewhere.
+                for(y in 0 until gpu.height) for(x in 0 until gpu.width) {
+                    val centreX = x + 0.5
+                    val centreY = y + 0.5
+                    val distance = minOf(
+                        abs(centreX - left),abs(centreX - right),
+                        abs(centreY - top),abs(centreY - bottom),
+                    )
+                    if(distance < 0.05) continue
+                    val covered = centreX >= left.toDouble() && centreX < right.toDouble() &&
+                        centreY >= top.toDouble() && centreY < bottom.toDouble()
+                    if(covered) {
+                        assertBytes(gpu.pixel(pixels,x,y),intArrayOf(255,0,0,255),"covered $x,$y at $fraction",2)
+                    } else {
+                        assertBytes(gpu.pixel(pixels,x,y),intArrayOf(0,0,0,0),"uncovered $x,$y at $fraction",0)
+                    }
+                }
+            }
+        }
+        gpu.resetManagedState()
+    }
+
+    @Test
+    fun `fractional scissor matches a directly installed stencil mask on edge pixels`() {
+        val gpu = harness()
+        val red = f(255,0,0,255)
+        val left = 20.25f
+        val top = 24.75f
+        val right = 96.25f
+        val bottom = 88.75f
+        val quad = assertNotNull(gpu.clipQuad(left,top,right,bottom))
+
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,0.7f)
+        var fast = false
+        runClipped(quad,{}) {
+            fast = PreciseClip.activeTarget == null
+            gpu.drawNativeQuad(0f,0f,128f,128f,red,writeDepth = true)
+        }
+        assertTrue(fast,"the .25/.75 edges must use the scissor: ${PreciseClip.lastFailure}")
+        assertNull(PreciseClip.lastFailure)
+        gpu.finish()
+        val directColor = gpu.readSceneColor()
+        val directDepth = gpu.readSceneDepth()
+
+        // The independent reference: the same quad rasterised into a stencil mask and tested with
+        // equal-one, without touching PreciseClip.
+        val (referenceColor,referenceDepth) = renderUnderManualStencil(gpu,quad,0.7f) {
+            gpu.drawNativeQuad(0f,0f,128f,128f,red,writeDepth = true)
+        }
+        for(index in directColor.indices) {
+            assertEquals(referenceColor[index],directColor[index],"colour byte $index differs from the stencil mask")
+        }
+        for(index in directDepth.indices) {
+            assertEquals(referenceDepth[index],directDepth[index],1e-6f,"depth $index differs from the stencil mask")
+        }
+        gpu.resetManagedState()
+    }
+
+    @Test
+    fun `fractional scissor clips a translucent production payload`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        val backdrop = clear(200,100,50,128)
+        gpu.clearScene(backdrop,1f)
+        val source = rgba(255,0,0,64)
+        val quad = assertNotNull(gpu.clipQuad(20.25f,20.25f,100.75f,100.75f))
+        var fast = false
+        runClipped(quad,{}) {
+            fast = PreciseClip.activeTarget == null
+            val mesh = GradientMesh()
+            PrimitiveEmit.quad(
+                mesh,gpu.identity,
+                floatArrayOf(0f,128f,0f,128f),
+                floatArrayOf(0f,0f,128f,128f),
+                ones,
+                color(source),color(source),color(source),color(source)
+            )
+            gpu.draw(mesh)
+        }
+        assertTrue(fast,"the payload must run under the fractional scissor: ${PreciseClip.lastFailure}")
+        assertNull(PreciseClip.lastFailure)
+        gpu.finish()
+        val pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,4,4),intArrayOf(100,50,25,128),"outside is the real backdrop",1)
+        val expected = GradientReference.over(
+            GradientReference.premultiply(source),
+            GradientReference.premultiply(rgba(200,100,50,128))
+        )
+        assertPixel(gpu.pixel(pixels,60,60),expected,"inside composited over the real backdrop",2)
+        // The edges are 20.25 and 100.75: the covered columns are 20..100 and rows 20..100.
+        assertPixel(gpu.pixel(pixels,20,60),expected,"first covered column",2)
+        assertBytes(gpu.pixel(pixels,19,60),intArrayOf(100,50,25,128),"last uncovered column",1)
+        assertPixel(gpu.pixel(pixels,100,60),expected,"last covered column",2)
+        assertBytes(gpu.pixel(pixels,101,60),intArrayOf(100,50,25,128),"first uncovered column on the right",1)
+        assertPixel(gpu.pixel(pixels,60,20),expected,"first covered row",2)
+        assertBytes(gpu.pixel(pixels,60,19),intArrayOf(100,50,25,128),"row above the top edge",1)
+        assertPixel(gpu.pixel(pixels,60,100),expected,"last covered row",2)
+        assertBytes(gpu.pixel(pixels,60,101),intArrayOf(100,50,25,128),"row below the bottom edge",1)
+        gpu.resetManagedState()
+    }
+
+    @Test
+    fun `a subpixel fractional clip runs once covers nothing and keeps its geometry`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(clear(10,20,30,255),0.6f)
+        val tiny = assertNotNull(gpu.clipQuad(40.1f,40.1f,40.4f,40.4f))
+        var runs = 0
+        var targetActive = true
+        runClipped(tiny,{}) {
+            runs++
+            targetActive = PreciseClip.activeTarget != null
+            // The nested scope still intersects the exact 0.3 px geometry, which is empty in
+            // sample coverage but valid geometry.
+            runClipped(tiny,{}) {
+                runs++
+                gpu.drawNativeQuad(0f,0f,128f,128f,f(255,0,0,255),writeDepth = true)
+            }
+        }
+        assertEquals(2,runs,"the block must run exactly once per scope")
+        assertFalse(targetActive,"a proven-empty fractional scope must not allocate a stencil target")
+        assertNull(PreciseClip.lastFailure)
+        assertEquals(0,PreciseClip.depth)
+        gpu.finish()
+        val pixels = gpu.readSceneColor()
+        val depth = gpu.readSceneDepth()
+        for(y in 39..41) for(x in 39..41) {
+            assertBytes(gpu.pixel(pixels,x,y),intArrayOf(10,20,30,255),"no pixel is covered at $x,$y",0)
+            assertEquals(0.6f,depthAt(gpu,depth,x,y),1e-4f,"depth is untouched at $x,$y")
+        }
+        gpu.resetManagedState()
+    }
+
+    @Test
+    fun `fractional clip uses destination coordinates with a nonzero viewport`() {
+        val gpu = harness()
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,0.7f)
+        val viewport = intArrayOf(24,16,80,64)
+        GL11.glViewport(viewport[0],viewport[1],viewport[2],viewport[3])
+        val ortho = Matrix4f().setOrtho(0f,80f,64f,0f,-1f,1f)
+        val quad = ClipPolygon()
+        assertTrue(
+            ClipGeometry.projectRect(
+                -10.3f,8.3f,60.7f,50.4f,Matrix4f(),ortho,null,viewport,128,quad
+            ),
+            "the rect must project through the offset viewport"
+        )
+        var fast = false
+        val box = IntArray(4)
+        runClipped(quad,{}) {
+            fast = PreciseClip.activeTarget == null
+            val buffer = BufferUtils.createIntBuffer(4)
+            GL11.glGetIntegerv(GL11.GL_SCISSOR_BOX,buffer)
+            buffer.get(box)
+            gpu.drawNativeQuad(0f,0f,128f,128f,f(0,255,0,255))
+        }
+        assertTrue(fast,"the offset viewport must still prove the fractional scissor: ${PreciseClip.lastFailure}")
+        assertNull(PreciseClip.lastFailure)
+        // The quad is in framebuffer pixels, not viewport-local ones: x is 13.7..84.7, y 56.3..98.4.
+        assertTrue(box.contentEquals(intArrayOf(14,30,71,42)),"destination-relative scissor: ${box.toList()}")
+        gpu.finish()
+        val pixels = gpu.readSceneColor()
+        val depth = gpu.readSceneDepth()
+        val projected = assertIs<ClipShape.AxisRect>(ClipGeometry.intersect(null,quad)).rect
+        for(y in 0 until gpu.height) for(x in 0 until gpu.width) {
+            val inViewport = x in 24 until 104 && y in 48 until 112
+            val covered = inViewport &&
+                x + 0.5 >= projected.left.toDouble() && x + 0.5 < projected.right.toDouble() &&
+                y + 0.5 >= projected.top.toDouble() && y + 0.5 < projected.bottom.toDouble()
+            if(covered) {
+                assertBytes(gpu.pixel(pixels,x,y),intArrayOf(0,255,0,255),"covered $x,$y",2)
+            } else {
+                assertBytes(gpu.pixel(pixels,x,y),intArrayOf(0,0,0,0),"uncovered $x,$y",0)
+            }
+        }
+        assertEquals(0.7f,depthAt(gpu,depth,50,70),1e-4f,"depth outside the clip is preserved")
+        // The caller's viewport is part of the state the clip must restore.
+        val viewportBuffer = BufferUtils.createIntBuffer(4)
+        GL11.glGetIntegerv(GL11.GL_VIEWPORT,viewportBuffer)
+        assertTrue(
+            IntArray(4) { viewportBuffer.get(it) }.contentEquals(viewport),
+            "viewport restored after the scope"
+        )
+        assertFalse(GL11.glIsEnabled(GL11.GL_SCISSOR_TEST))
+        GL11.glViewport(0,0,128,128)
+        gpu.resetManagedState()
+    }
+
+    @Test
+    fun `fractional and masked scopes nest in both orders without leaking stencil`() {
+        val gpu = harness()
+        val red = f(255,0,0,255)
+        val blue = f(0,0,255,255)
+
+        // Fractional (scissor) outer with a rotated (stencil) child: the child seeds the session,
+        // and after it closes the rest of the outer block is back on the fractional scissor.
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,0.7f)
+        val rect = assertNotNull(gpu.clipQuad(24.25f,20.25f,104.75f,100.75f))
+        val diamond = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(60f,60f,Math.PI.toFloat() / 4f)))
+        runClipped(rect,{}) {
+            assertNull(PreciseClip.activeTarget,"a fractional outer must not allocate a target")
+            runClipped(diamond,{}) {
+                assertNotNull(PreciseClip.activeTarget,"the rotated child needs the shared target")
+                gpu.drawNativeQuad(0f,0f,128f,128f,red,writeDepth = true)
+            }
+            assertNotNull(PreciseClip.activeTarget,"the target session survives the child")
+            // Only the right half, so this draw cannot overwrite the red diamond on the left.
+            gpu.drawNativeQuad(60f,0f,128f,128f,blue)
+        }
+        assertNull(PreciseClip.activeTarget)
+        assertNull(PreciseClip.lastFailure)
+        assertEquals(0,PreciseClip.depth)
+        gpu.finish()
+        var pixels = gpu.readSceneColor()
+        var depth = gpu.readSceneDepth()
+        assertBytes(gpu.pixel(pixels,40,60),intArrayOf(255,0,0,255),"inside both clips",2)
+        assertBytes(gpu.pixel(pixels,100,25),intArrayOf(0,0,255,255),"outer scissor only after the child",2)
+        assertBytes(gpu.pixel(pixels,10,60),intArrayOf(0,0,0,0),"outside the fractional outer",0)
+        assertEquals(0.5f,depthAt(gpu,depth,40,60),1e-3f,"inside depth from the child")
+        assertEquals(0.7f,depthAt(gpu,depth,10,60),1e-3f,"outside depth after copy-back")
+
+        // A fractional rectangle whose guard failed is installed as a mask. A rotated child inside
+        // it must return to that mask, not merely to the entry scissor.
+        gpu.clearScene(transparent,1f)
+        val maskedParent = assertNotNull(gpu.clipQuad(20.5f,20.5f,100.5f,100.5f))
+        val child = assertNotNull(gpu.clipQuad(40f,40f,80f,80f,rotated(60f,60f,0.3f)))
+        runClipped(maskedParent,{}) {
+            assertNotNull(PreciseClip.activeTarget,"a half-pixel parent cannot be proven and needs the mask")
+            runClipped(child,{}) { gpu.drawNativeQuad(0f,0f,128f,128f,red) }
+            gpu.drawNativeQuad(0f,0f,128f,128f,blue)
+        }
+        assertNull(PreciseClip.lastFailure)
+        gpu.finish()
+        pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,25,25),intArrayOf(0,0,255,255),"back inside the parent mask",2)
+        assertBytes(gpu.pixel(pixels,60,60),intArrayOf(0,0,255,255),"the later draw replaced the child",2)
+        assertBytes(gpu.pixel(pixels,10,10),intArrayOf(0,0,0,0),"the parent mask was not cleared",0)
+        assertBytes(gpu.pixel(pixels,60,25),intArrayOf(0,0,255,255),"parent mask still clips",2)
+
+        // Rotated outer, contained fractional child (scissor), rotated grandchild (stencil): the
+        // target and its mask survive every level.
+        gpu.clearScene(transparent,1f)
+        val outer = assertNotNull(gpu.clipQuad(20f,20f,100f,100f,rotated(64f,64f,0.6f)))
+        val inner = assertNotNull(gpu.clipQuad(40.25f,40.25f,80.75f,80.75f))
+        val grand = assertNotNull(gpu.clipQuad(50f,50f,78f,78f,rotated(64f,64f,-0.4f)))
+        runClipped(outer,{}) {
+            val target = assertNotNull(PreciseClip.activeTarget)
+            runClipped(inner,{}) {
+                assertEquals(target.framebuffer,assertNotNull(PreciseClip.activeTarget).framebuffer)
+                runClipped(grand,{}) {
+                    assertEquals(target.framebuffer,assertNotNull(PreciseClip.activeTarget).framebuffer)
+                }
+                gpu.drawNativeQuad(0f,0f,128f,128f,red)
+            }
+        }
+        assertNull(PreciseClip.lastFailure)
+        gpu.finish()
+        pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,64,64),intArrayOf(255,0,0,255),"inside the contained child",2)
+        assertBytes(gpu.pixel(pixels,30,64),intArrayOf(0,0,0,0),"inside the outer but outside the child",0)
+
+        // An exceptional child still restores the parent's scissor and the caller's state.
+        gpu.clearScene(transparent,1f)
+        val failure = IllegalStateException("fractional child failed")
+        assertFailsWith<IllegalStateException> {
+            runClipped(rect,{}) {
+                runClipped(diamond,{}) { throw failure }
+            }
+        }
+        assertEquals(0,PreciseClip.depth)
+        assertNull(PreciseClip.activeTarget)
+        assertFalse(GL11.glIsEnabled(GL11.GL_SCISSOR_TEST),"scissor test after an exception")
+        gpu.drawNativeQuad(0f,0f,128f,128f,f(0,255,0,255))
+        gpu.finish()
+        pixels = gpu.readSceneColor()
+        assertBytes(gpu.pixel(pixels,4,4),intArrayOf(0,255,0,255),"following draw outside both clips",2)
+        gpu.resetManagedState()
+    }
+
+    @Test
+    fun `a multisampled destination never takes the fractional scissor fast path`() {
+        val gpu = harness()
+        // GL_MULTISAMPLE over a buffer with no sample buffer must not disable the fast path: the
+        // decision reads the attachment's real sample count, not the enable.
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,1f)
+        GL11.glEnable(GL13.GL_MULTISAMPLE)
+        try {
+            val quad = assertNotNull(gpu.clipQuad(20.25f,20.25f,100.75f,100.75f))
+            var fast = false
+            runClipped(quad,{}) {
+                fast = PreciseClip.activeTarget == null
+                gpu.drawNativeQuad(0f,0f,128f,128f,f(255,0,0,255))
+            }
+            assertTrue(fast,"an enabled GL_MULTISAMPLE over a single-sample image keeps the scissor")
+        } finally {
+            GL11.glDisable(GL13.GL_MULTISAMPLE)
+        }
+
+        // The decision reads the live framebuffer's own sample state, not GL_MULTISAMPLE.
+        gpu.bindScene()
+        assertEquals(0,FramebufferQuery.samples(),"the single-sample scene must report no sample buffer")
+        val maxSamples = GL11.glGetInteger(GL30.GL_MAX_SAMPLES)
+        if(maxSamples < 2) {
+            // The device cannot allocate a multisampled destination. The single-sample selection
+            // case above is the covered fallback; no MSAA support is claimed.
+            println("MSAA DESTINATION UNAVAILABLE maxSamples=$maxSamples")
+            gpu.resetManagedState()
+            return
+        }
+        val size = 64
+        val samples = minOf(4,maxSamples)
+        val color = GL30.glGenRenderbuffers()
+        val framebuffer = GL30.glGenFramebuffers()
+        val resolveTexture = GL11.glGenTextures()
+        val resolveFramebuffer = GL30.glGenFramebuffers()
+        try {
+            GL30.glBindRenderbuffer(GL30.GL_RENDERBUFFER,color)
+            GL30.glRenderbufferStorageMultisample(GL30.GL_RENDERBUFFER,samples,GL11.GL_RGBA8,size,size)
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,framebuffer)
+            GL30.glFramebufferRenderbuffer(
+                GL30.GL_FRAMEBUFFER,GL30.GL_COLOR_ATTACHMENT0,GL30.GL_RENDERBUFFER,color
+            )
+            assertEquals(
+                GL30.GL_FRAMEBUFFER_COMPLETE,
+                GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER),
+                "the multisample destination must be complete"
+            )
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,resolveTexture)
+            GL11.glTexImage2D(
+                GL11.GL_TEXTURE_2D,0,GL11.GL_RGBA8,size,size,0,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,
+                null as ByteBuffer?
+            )
+            GL11.glBindTexture(GL11.GL_TEXTURE_2D,0)
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,resolveFramebuffer)
+            GL30.glFramebufferTexture2D(
+                GL30.GL_FRAMEBUFFER,GL30.GL_COLOR_ATTACHMENT0,GL11.GL_TEXTURE_2D,resolveTexture,0
+            )
+            assertEquals(GL30.GL_FRAMEBUFFER_COMPLETE,GL30.glCheckFramebufferStatus(GL30.GL_FRAMEBUFFER))
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,framebuffer)
+            GL11.glViewport(0,0,size,size)
+            GL11.glDisable(GL11.GL_SCISSOR_TEST)
+            GL11.glClearColor(0f,0f,0f,0f)
+            GL11.glClear(GL11.GL_COLOR_BUFFER_BIT)
+            assertEquals(samples,FramebufferQuery.samples(),"the multisample destination sample count")
+
+            val quad = assertNotNull(gpu.clipQuad(16.25f,16.25f,48.75f,48.75f,size=size))
+            var fast = false
+            var targetActive = false
+            var failure: String? = null
+            var runs = 0
+            runClipped(quad,{}) {
+                runs++
+                fast = PreciseClip.activeTarget == null
+                targetActive = PreciseClip.activeTarget != null
+                failure = PreciseClip.lastFailure
+                gpu.drawNativeQuad(0f,0f,64f,64f,f(0,255,0,255),mvp=gpu.orthoFor(64))
+            }
+            assertEquals(1,runs)
+            assertFalse(fast,"a multisampled destination must not install a full-pixel scissor")
+            assertTrue(targetActive || failure != null,"the exact path or fail-closed must be chosen")
+            println(
+                "MSAA DESTINATION samples=$samples maxSamples=$maxSamples stencilTarget=$targetActive failure=$failure"
+            )
+
+            // Resolve so the colour can be read; a multisampled read buffer is not readable directly.
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,framebuffer)
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER,resolveFramebuffer)
+            GL30.glBlitFramebuffer(0,0,size,size,0,0,size,size,GL11.GL_COLOR_BUFFER_BIT,GL11.GL_NEAREST)
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,resolveFramebuffer)
+            val buffer = BufferUtils.createByteBuffer(size * size * 4)
+            GL11.glPixelStorei(GL11.GL_PACK_ALIGNMENT,1)
+            GL11.glReadPixels(0,0,size,size,GL11.GL_RGBA,GL11.GL_UNSIGNED_BYTE,buffer)
+            val pixels = IntArray(size * size * 4) { buffer.get(it).toInt() and 255 }
+            fun at(x: Int, y: Int): IntArray {
+                val index = ((size - 1 - y) * size + x) * 4
+                return intArrayOf(pixels[index],pixels[index + 1],pixels[index + 2],pixels[index + 3])
+            }
+            if(targetActive) {
+                assertBytes(at(32,32),intArrayOf(0,255,0,255),"the exact path still clips the interior",2)
+                assertBytes(at(4,4),intArrayOf(0,0,0,0),"the exact path leaves the outside",0)
+            } else {
+                // Fail-closed is the documented policy when the owned target cannot seed a
+                // multisampled destination; no pixels may change.
+                assertBytes(at(32,32),intArrayOf(0,0,0,0),"a fail-closed scope draws nothing",0)
+            }
+        } finally {
+            GL30.glBindFramebuffer(GL30.GL_FRAMEBUFFER,0)
+            GL11.glDeleteTextures(resolveTexture)
+            GL30.glDeleteFramebuffers(resolveFramebuffer)
+            GL30.glDeleteFramebuffers(framebuffer)
+            GL30.glDeleteRenderbuffers(color)
+            gpu.resetManagedState()
+        }
+    }
+
+    /**
+     * Renders [draw] under a stencil mask installed directly from [polygon].
+     *
+     * The reference shares no code with [PreciseClip]'s install path beyond [ClipPipeline.drawMask];
+     * it is the hard-edged single-sample stencil behaviour the fractional scissor must equal.
+     */
+    private fun renderUnderManualStencil(
+        gpu: GpuHarness,
+        polygon: ClipPolygon,
+        depth: Float,
+        draw: () -> Unit,
+    ): Pair<IntArray,FloatArray> {
+        gpu.resetManagedState()
+        gpu.clearScene(transparent,depth)
+        gpu.bindScene()
+        val info = gpu.sceneInfo()
+        val target = assertNotNull(ClipTarget.create(info),"the reference stencil target must be created")
+        try {
+            assertTrue(target.seed(info,gpu.sceneFramebufferId),"the reference target must seed")
+            GL30.glBindFramebuffer(GL30.GL_DRAW_FRAMEBUFFER,target.framebuffer)
+            GL30.glBindFramebuffer(GL30.GL_READ_FRAMEBUFFER,target.framebuffer)
+            GL11.glViewport(0,0,gpu.width,gpu.height)
+            GlStateManager._disableScissorTest()
+            GL11.glStencilMask(0xFF)
+            GL11.glDisable(GL11.GL_STENCIL_TEST)
+            GL11.glClearStencil(0)
+            GL11.glClear(GL11.GL_STENCIL_BUFFER_BIT)
+            GL11.glEnable(GL11.GL_STENCIL_TEST)
+            GL11.glStencilFunc(GL11.GL_ALWAYS,1,0xFF)
+            GL11.glStencilOp(GL11.GL_KEEP,GL11.GL_KEEP,GL11.GL_REPLACE)
+            GlStateManager._colorMask(false,false,false,false)
+            GlStateManager._disableDepthTest()
+            GlStateManager._depthMask(false)
+            GlStateManager._disableCull()
+            ClipPipeline.drawMask(polygon,intArrayOf(0,0,gpu.width,gpu.height),gpu.height)
+            GL11.glStencilMask(0x00)
+            GL11.glStencilFunc(GL11.GL_EQUAL,1,0xFF)
+            GL11.glStencilOp(GL11.GL_KEEP,GL11.GL_KEEP,GL11.GL_KEEP)
+            GlStateManager._colorMask(true,true,true,true)
+            draw()
+            GL11.glFinish()
+            assertTrue(target.copyBack(info,gpu.sceneFramebufferId),"the reference target must copy back")
+        } finally {
+            target.destroy()
+        }
+        GL11.glFinish()
+        val color = gpu.readSceneColor()
+        val depthValues = gpu.readSceneDepth()
+        gpu.resetManagedState()
+        return color to depthValues
     }
 
     @Test
