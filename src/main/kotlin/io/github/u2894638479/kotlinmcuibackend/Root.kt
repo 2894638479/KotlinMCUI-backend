@@ -5,7 +5,6 @@ import io.github.u2894638479.kotlinmcui.container.DslChild
 import io.github.u2894638479.kotlinmcui.container.DslDataStore
 import io.github.u2894638479.kotlinmcui.container.DslRoot
 import io.github.u2894638479.kotlinmcui.dsl.DslFunction
-import io.github.u2894638479.kotlinmcui.math.px
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
 import net.minecraft.client.gui.screens.Screen
@@ -66,17 +65,16 @@ internal object Root {
         if (mc.overlay != null) return
         // Drain the game's work before the root's measurement and drawing interval.
         renderParam.flush()
+        // The root viewport and its DSL scale are output facts, written together on the root thread
+        // before any screen builds or draws. A zero/minimized target is an empty frame: there is no
+        // fallback scale to render it with.
+        val window = mc.window
+        if(!OutputGeometry.configure(root, window.width, window.height, window.guiScale)) return
         val started = System.nanoTime()
         RenderMetrics.beginFrame()
         Renderer.beginFrameTrace()
         try {
             context(Renderer, renderParam, Input.mouse) {
-                root.rect.apply {
-                    left = 0.px
-                    top = 0.px
-                    right = mc.window.screenWidth.px
-                    bottom = mc.window.screenHeight.px
-                }
                 root.component.render()
             }
             // The display list is per frame: whatever no decorator forced out is replayed here, and only

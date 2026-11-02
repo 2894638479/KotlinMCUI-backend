@@ -7,7 +7,6 @@ import io.github.u2894638479.kotlinmcui.input.KeyModifiers
 import io.github.u2894638479.kotlinmcui.input.MouseButton
 import io.github.u2894638479.kotlinmcui.logger.dslLogger
 import io.github.u2894638479.kotlinmcui.math.Position
-import io.github.u2894638479.kotlinmcui.math.px
 import io.github.u2894638479.kotlinmcui.math.rect.Rect
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
 import net.minecraft.client.Minecraft
@@ -85,8 +84,22 @@ private inline fun <T> guarded(what: String, fallback: T, block: () -> T): T =
     }
 
 internal object Input : DslRootInput {
-    override var mouse = Position(0.px,0.px)
-        private set
+    private val cursor = OutputCursor()
+
+    /**
+     * The current pointer in output pixels.
+     *
+     * The retained raw cursor is reprojected here on every read, so a resize that changes the
+     * framebuffer/window ratio moves a stationary pointer with the new frame rather than keeping
+     * the previous frame's position. An unusable zero-sized output keeps the last valid position.
+     */
+    override val mouse: Position
+        get() {
+            val window = Minecraft.getInstance().window
+            return cursor.resolve(
+                window.screenWidth,window.screenHeight,window.width,window.height
+            ) ?: cursor.mapped
+        }
 
     override fun isKeyDown(key: Key): Boolean {
         val glfwCode = keyToGlfw.getOrDefault(key.code,key.code)
@@ -111,9 +124,17 @@ internal object Input : DslRootInput {
         dslLogger.info("input callbacks registered (${glfwToKey.size} keys mapped)")
         var cursorPosCallback: GLFWCursorPosCallbackI? = null
         cursorPosCallback = GLFW.glfwSetCursorPosCallback(window) { window,x,y ->
-            val mouse = Position(x.px,y.px)
-            this.mouse = mouse
-            guarded("a cursor move", Unit) { context(mouse) { top.mouseMove() } }
+            // GLFW reports the cursor in window (screen) coordinates; the root, drawing and clip
+            // use the framebuffer's output pixels. Convert once, per axis, from the real sizes.
+            val minecraftWindow = Minecraft.getInstance().window
+            val mouse = cursor.move(
+                x,y,
+                minecraftWindow.screenWidth,minecraftWindow.screenHeight,
+                minecraftWindow.width,minecraftWindow.height,
+            )
+            if(mouse != null) {
+                guarded("a cursor move", Unit) { context(mouse) { top.mouseMove() } }
+            }
             cursorPosCallback!!.invoke(window,x,y)
         }!!
 

@@ -40,8 +40,6 @@ private const val KIND_TEXTURE = 1
 private const val KIND_TEXT = 2
 
 internal object Renderer: DslRootRenderer<GuiGraphics> {
-    override val guiScale get() = Minecraft.getInstance().window.guiScale
-
     /**
      * Measurement hooks, off unless a system property asks for them.
      *

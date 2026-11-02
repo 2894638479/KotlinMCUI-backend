@@ -19,11 +19,21 @@ public class GameRendererMixin {
         // The root is built right after the platform is published; the hook may run before that.
         DslRoot root = Root.orNull();
         if (root != null) {
-            instance.pose().pushPose();
-            float f = 1 / (float)Minecraft.getInstance().getWindow().getGuiScale();
-            instance.pose().scale(f,f,1f);
-            Root.frame(root, instance);
-            instance.pose().popPose();
+            double guiScale = Minecraft.getInstance().getWindow().getGuiScale();
+            // The inverse of the game's GUI scale turns the GUI pose space back into output
+            // (framebuffer) pixels. A minimized/invalid output has no such transform; the root
+            // frame itself also treats it as an empty frame.
+            if (Double.isFinite(guiScale) && guiScale > 0) {
+                instance.pose().pushPose();
+                try {
+                    float f = (float)(1.0 / guiScale);
+                    instance.pose().scale(f,f,1f);
+                    Root.frame(root, instance);
+                } finally {
+                    // A failed frame must not leave its inverse GUI scale on the game's pose stack.
+                    instance.pose().popPose();
+                }
+            }
         }
         instance.flush();
     }
