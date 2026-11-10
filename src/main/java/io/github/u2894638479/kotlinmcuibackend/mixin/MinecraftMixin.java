@@ -27,9 +27,14 @@ public class MinecraftMixin {
     void kotlinmcuibackend$closeGradientPipeline(CallbackInfo ci) {
         // Minecraft.close() destroys the window and its GL context; delete our program, VAO and
         // buffer first, on the render thread, so a context teardown cannot strand these names.
-        GradientPipeline.INSTANCE.close();
-        // The precise-clip target and its two programs belong to the same context.
-        PreciseClip.INSTANCE.close();
+        try {
+            if (Root.orNull() != null) Root.get().close();
+        } catch (Throwable failure) {
+            org.slf4j.LoggerFactory.getLogger("kotlinmcuibackend").error("root cleanup failed during shutdown", failure);
+        } finally {
+            try { GradientPipeline.INSTANCE.close(); }
+            finally { PreciseClip.INSTANCE.close(); }
+        }
     }
 
     @Inject(method = "<init>", at = @At("RETURN"))

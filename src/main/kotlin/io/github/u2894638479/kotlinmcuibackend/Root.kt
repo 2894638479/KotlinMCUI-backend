@@ -74,7 +74,7 @@ internal object Root {
         RenderMetrics.beginFrame()
         Renderer.beginFrameTrace()
         try {
-            context(Renderer, renderParam, Input.mouse) {
+            context(Renderer, renderParam) {
                 root.component.render()
             }
             // The display list is per frame: whatever no decorator forced out is replayed here, and only
@@ -120,7 +120,11 @@ private class WrappedScreen(title: String, dslFunction: DslFunction) : Screen(Co
     val dslScreen = dataStore.dslScreen
     var child: DslChild? = null
     override fun added() { child = Root.get().children.collect(dslScreen) }
-    override fun removed() { Root.get().children.remove(child!!) }
+    override fun removed() {
+        val handle = child ?: return
+        child = null
+        Root.orNull()?.takeUnless { it.isClosed }?.children?.remove(handle)
+    }
     override fun onClose() { dslScreen.close() }
     override fun isPauseScreen() = dataStore.pauseGame
     // The framework paints its own background (the defaultBackground decorator), so the

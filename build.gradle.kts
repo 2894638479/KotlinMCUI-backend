@@ -112,6 +112,9 @@ dependencies {
             "the sibling core's sources jar is older than its main jar by ${sourcesOlderBy / 1000}s: " +
                 "run `./gradlew sourcesJar` in ../kotlinmcui (${sourceFile.name} predates ${jarFile.name})"
         }
+        val demoFile = sibling.resolve("build/libs/kotlinmcui-$kotlinmcui_version-demo.jar")
+        check(demoFile.exists()) { "the sibling core demo jar is missing: run ./gradlew assemble in ../kotlinmcui" }
+        runtimeOnly(files(demoFile))
         implementation(files(jarFile.path))
         compileOnly(files(sourceFile.path))
     } else {

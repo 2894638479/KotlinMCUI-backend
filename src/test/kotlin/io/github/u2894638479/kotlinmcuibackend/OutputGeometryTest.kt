@@ -4,7 +4,6 @@ import io.github.u2894638479.kotlinmcui.backend.DslRootInput
 import io.github.u2894638479.kotlinmcui.backend.DslRootUtils
 import io.github.u2894638479.kotlinmcui.container.DslRoot
 import io.github.u2894638479.kotlinmcui.input.Key
-import io.github.u2894638479.kotlinmcui.input.MouseButton
 import io.github.u2894638479.kotlinmcui.math.Position
 import io.github.u2894638479.kotlinmcui.math.px
 import io.github.u2894638479.kotlinmcui.math.rect.Rect
@@ -174,12 +173,10 @@ class OutputGeometryTest {
     private fun newRoot() = DslRoot(TestInput,null,null,TestRootUtils)
 
     private object TestInput : DslRootInput {
-        override var mouse = Position(0.px,0.px)
+        var mouse = Position(0.px,0.px)
             private set
 
         override fun isKeyDown(key: Key) = false
-        override fun isMouseDown(mouse: Int) = false
-        override fun isMouseDown(button: MouseButton) = false
         override fun setPreeditArea(rect: Rect) {}
     }
 

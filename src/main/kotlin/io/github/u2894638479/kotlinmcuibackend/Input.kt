@@ -4,7 +4,7 @@ import io.github.u2894638479.kotlinmcui.backend.DslRootInput
 import io.github.u2894638479.kotlinmcui.backend.DslRuntime
 import io.github.u2894638479.kotlinmcui.input.Key
 import io.github.u2894638479.kotlinmcui.input.KeyModifiers
-import io.github.u2894638479.kotlinmcui.input.MouseButton
+import io.github.u2894638479.kotlinmcui.input.*
 import io.github.u2894638479.kotlinmcui.logger.dslLogger
 import io.github.u2894638479.kotlinmcui.math.Position
 import io.github.u2894638479.kotlinmcui.math.rect.Rect
@@ -72,8 +72,8 @@ private fun glfwModsToKeyModifiers(mods: Int) = KeyModifiers(
  * The callbacks are already on the thread the framework builds its tree on, so there is nothing to
  * defer and no coroutine is involved. What needs protecting is the hand-off to the platform's own
  * callback below: without this, one failure in the framework takes the whole of that hand-off with
- * it, and the event disappears. A failure is logged and reported as "not handled", so the platform
- * still receives the event.
+ * it, and the event disappears. Callers choose the failure fallback: keys remain available to the
+ * platform; pointer buttons stay consumed after a failed core sequence to avoid unmatched edges.
  */
 private inline fun <T> guarded(what: String, fallback: T, block: () -> T): T =
     try {
@@ -86,35 +86,38 @@ private inline fun <T> guarded(what: String, fallback: T, block: () -> T): T =
 internal object Input : DslRootInput {
     private val cursor = OutputCursor()
 
-    /**
-     * The current pointer in output pixels.
-     *
-     * The retained raw cursor is reprojected here on every read, so a resize that changes the
-     * framebuffer/window ratio moves a stationary pointer with the new frame rather than keeping
-     * the previous frame's position. An unusable zero-sized output keeps the last valid position.
-     */
-    override val mouse: Position
-        get() {
-            val window = Minecraft.getInstance().window
-            return cursor.resolve(
-                window.screenWidth,window.screenHeight,window.width,window.height
-            ) ?: cursor.mapped
-        }
+    private val pointer = MousePointer { event -> Root.orNull()?.takeUnless { it.isClosed }?.dispatchPointer(event) ?: false }
+    private var lastModifiers = KeyModifiers()
+
+    private fun position(window: Long): Position? {
+        val x = DoubleArray(1); val y = DoubleArray(1)
+        glfwGetCursorPos(window, x, y)
+        val surface = Minecraft.getInstance().window
+        return cursor.move(x[0], y[0], surface.screenWidth, surface.screenHeight, surface.width, surface.height)
+    }
+
+    private fun modifiers(window: Long): KeyModifiers {
+        fun held(left: Int, right: Int) = glfwGetKey(window, left) == GLFW_PRESS || glfwGetKey(window, right) == GLFW_PRESS
+        return KeyModifiers(
+            shift = held(GLFW_KEY_LEFT_SHIFT, GLFW_KEY_RIGHT_SHIFT),
+            ctrl = held(GLFW_KEY_LEFT_CONTROL, GLFW_KEY_RIGHT_CONTROL),
+            alt = held(GLFW_KEY_LEFT_ALT, GLFW_KEY_RIGHT_ALT),
+            superKey = held(GLFW_KEY_LEFT_SUPER, GLFW_KEY_RIGHT_SUPER),
+            capsLock = lastModifiers.capsLock, numLock = lastModifiers.numLock,
+        )
+    }
 
     override fun isKeyDown(key: Key): Boolean {
         val glfwCode = keyToGlfw.getOrDefault(key.code,key.code)
         return GLFW.glfwGetKey(Minecraft.getInstance().window.window, glfwCode) == GLFW_PRESS
     }
 
-    override fun isMouseDown(mouse: Int) =
-        GLFW.glfwGetMouseButton(Minecraft.getInstance().window.window, mouse) == GLFW_PRESS
-
     override fun setPreeditArea(rect: Rect) {
         // GLFW 3.3 (1.20.1) has no preedit-cursor API: the candidate window is positioned by
         // the platform itself. A backend on a newer GLFW positions it here instead.
     }
 
-    private inline val top get() = Root.get().component
+    private inline val top get() = Root.get()
 
     // Called from MinecraftMixin (Java) once the window exists. Kotlin visibility does not reach
     // Java, so this member is the deliberate entry point of the input path.
@@ -122,6 +125,19 @@ internal object Input : DslRootInput {
         // Touch the key tables here on purpose: a malformed table then fails at startup, where
         // the verification run sees it, instead of inside a callback on the first key press.
         dslLogger.info("input callbacks registered (${glfwToKey.size} keys mapped)")
+        var focusCallback: GLFWWindowFocusCallbackI? = null
+        focusCallback = glfwSetWindowFocusCallback(window) { handle, focused ->
+            if (!focused) guarded("focus loss", false) { pointer.cancel() }
+            focusCallback?.invoke(handle, focused)
+        }
+        var enterCallback: GLFWCursorEnterCallbackI? = null
+        enterCallback = glfwSetCursorEnterCallback(window) { handle, entered ->
+            guarded("surface boundary", false) {
+                if (entered) pointer.move(position(handle), modifiers(handle))
+                else pointer.leave()
+            }
+            enterCallback?.invoke(handle, entered)
+        }
         var cursorPosCallback: GLFWCursorPosCallbackI? = null
         cursorPosCallback = GLFW.glfwSetCursorPosCallback(window) { window,x,y ->
             // GLFW reports the cursor in window (screen) coordinates; the root, drawing and clip
@@ -132,21 +148,22 @@ internal object Input : DslRootInput {
                 minecraftWindow.screenWidth,minecraftWindow.screenHeight,
                 minecraftWindow.width,minecraftWindow.height,
             )
-            if(mouse != null) {
-                guarded("a cursor move", Unit) { context(mouse) { top.mouseMove() } }
+            guarded("a cursor move", false) {
+                pointer.move(mouse, modifiers(window))
             }
             cursorPosCallback!!.invoke(window,x,y)
         }!!
 
         var mouseButtonCallback: GLFWMouseButtonCallbackI? = null
         mouseButtonCallback = GLFW.glfwSetMouseButtonCallback(window) { window,button,action,mods ->
-            val result = guarded("a mouse button", false) {
-                context(mouse, glfwModsToKeyModifiers(mods)) {
-                    when(action) {
-                        GLFW_PRESS -> top.mouseDown(MouseButton.from(button))
-                        GLFW_RELEASE -> top.mouseUp(MouseButton.from(button))
-                        else -> error("unknown mouse action $action")
-                    }
+            lastModifiers = glfwModsToKeyModifiers(mods)
+            val result = guarded("a mouse button", true) {
+                val point = position(window)
+                if (point == null) pointer.cancel()
+                else when (action) {
+                    GLFW_PRESS -> pointer.button(button, true, point, lastModifiers)
+                    GLFW_RELEASE -> pointer.button(button, false, point, lastModifiers)
+                    else -> false
                 }
             }
             if(!result) mouseButtonCallback!!(window,button,action,mods)
@@ -154,20 +171,20 @@ internal object Input : DslRootInput {
 
         var scrollCallback: GLFWScrollCallbackI? = null
         scrollCallback = GLFW.glfwSetScrollCallback(window) { window,x,y ->
-            val consumed = guarded("a scroll", false) {
-                context(mouse) {
-                    val remainX = top.mouseScrollHorizontal(x)
-                    val remainY = top.mouseScrollVertical(y)
-                    remainX == 0.0 && remainY == 0.0
-                }
+            var remainX = x
+            var remainY = y
+            guarded("a scroll", Unit) {
+                val point = position(window) ?: return@guarded
+                if (x != 0.0) remainX = top.dispatchScrollHorizontal(point, x)
+                if (y != 0.0) remainY = top.dispatchScrollVertical(point, y)
             }
-            if(!consumed) scrollCallback!!(window,x,y)
+            if (remainX != 0.0 || remainY != 0.0) scrollCallback?.invoke(window, remainX, remainY)
         }
 
         var dropCallback: GLFWDropCallbackI? = null
         dropCallback = GLFW.glfwSetDropCallback(window) { window,n,ptr ->
             val paths = Array(n) { Path(GLFWDropCallback.getName(ptr,it)) }
-            val handled = guarded("a file drop", false) { context(mouse) { top.dropFiles(paths) } }
+            val handled = guarded("a file drop", false) { position(window)?.let { top.dispatchDropFiles(it, paths) } ?: false }
             if(!handled) dropCallback!!(window,n,ptr)
         }
 
@@ -175,12 +192,11 @@ internal object Input : DslRootInput {
         keyCallback = GLFW.glfwSetKeyCallback(window) { window,glfwKey,scancode,action,mods ->
             val key = glfwKeyToKey(glfwKey)
             val result = guarded("a key", false) {
-                context(glfwModsToKeyModifiers(mods)) {
-                    when(action) {
-                        GLFW_PRESS,GLFW_REPEAT -> top.keyDown(key,scancode)
-                        GLFW_RELEASE -> top.keyUp(key,scancode)
-                        else -> error("unknown key action $action")
-                    }
+                lastModifiers = glfwModsToKeyModifiers(mods)
+                when(action) {
+                    GLFW_PRESS,GLFW_REPEAT -> top.dispatchKeyDown(key, scancode, lastModifiers)
+                    GLFW_RELEASE -> top.dispatchKeyUp(key, scancode, lastModifiers)
+                    else -> error("unknown key action $action")
                 }
             }
             if(!result) keyCallback!!(window,glfwKey,scancode,action,mods)
@@ -189,7 +205,7 @@ internal object Input : DslRootInput {
         var charModsCallback: GLFWCharModsCallbackI? = null
         charModsCallback = GLFW.glfwSetCharModsCallback(window) { window,codepoint,mods ->
             val handled = guarded("a typed character", false) {
-                context(glfwModsToKeyModifiers(mods)) { top.charTyped(Char(codepoint)) }
+                Character.toChars(codepoint).fold(false) { consumed, unit -> top.dispatchCharTyped(unit) || consumed }
             }
             if(!handled) charModsCallback!!(window,codepoint,mods)
         }
