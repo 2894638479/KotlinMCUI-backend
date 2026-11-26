@@ -1,12 +1,10 @@
 # Draw reordering
 
-**This is the default path.** `-Dkotlinmcui.order.reorder=false` turns it off for diagnostics - the
-immediate path keeps drawing one call at a time, but with the framework's `flush()` gone it no longer
-matches the order contract, so its picture is not trustworthy. The reorder path records a frame's draws
-instead of submitting them, and replays
-them in an order that groups equal render types while keeping every overlapping pair in declared
-order. `-Dkotlinmcui.order.assert=false` turns off the check described below; it is only useful to
-prove that the check fires. Nothing changes when the switch is absent.
+At `a7a7fa2`, the default is to record draw vertices, then replay equal render types together while
+preserving declared order for overlapping draws. `-Dkotlinmcui.order.reorder=false` selects the old
+immediate and vanilla-buffered paths for diagnosis. That combination can change pixels now that Core
+no longer flushes between components. The overlap assertion is on by default with reordering and can
+be disabled with `-Dkotlinmcui.order.assert=false`.
 
 ## Why the order is not free
 
@@ -22,8 +20,8 @@ emits (a triangle paints only inside its vertices' box).
 One draw is one entry: kind (`fill` / `texture` / `text`), a type key, the vertex range it owns, and
 its box. Vertices live in parallel `FloatArray`/`IntArray` pools (`vx vy vz vColor vu vv vLightU
 vLightV`), so recording a vertex is a handful of stores and no object. Entries, the sort's scratch
-arrays and the type table are pooled and only grow when a frame needs more room than any frame before
-it; a frame of the same size allocates nothing.
+arrays and the type table are pooled and grow with required capacity. This avoids per-vertex objects
+in ordinary recording. It does not measure all frame allocations or the optional diagnostics.
 
 A type key is what a batch is: equal keys may share one submit. Fill is one key, a texture is one key
 per `ResourceLocation`, text is one key per glyph `RenderType`. Keys are assigned per frame by first
@@ -59,11 +57,12 @@ POSITION_COLOR_TEX render type would also have to reproduce the cull and depth s
 
 ## Barriers
 
-A barrier replays the list, then lets the draw happen where it was declared:
+A barrier replays the list, then lets the draw happen where it was declared.
 
 - `renderItem` and `renderTooltip`: the platform's own drawing, not vertices this backend could move.
-- Scissor entry and exit: clipping is raster state, so only draws inside one clip may reorder among
-  themselves.
+- Scissor entry and exit isolate batches under the same raster state. `withScissor` divides the local
+  rectangle by GUI scale, truncates it, then calls 1.20.1 `GuiGraphics.enableScissor`. The vanilla
+  scissor stack intersects axis-aligned GUI rectangles and does not apply the current pose.
 - A perspective projection that puts a corner at or behind the eye (`w <= 0`, or a non-finite
   result): that corner has no screen position, so the draw cannot be given vertices a sorter could
   place. It is drawn immediately after the list is replayed.
@@ -84,17 +83,27 @@ predates this switch.
 
 ## Assert
 
-With the switch on, the sorter's output is checked after sorting: for every declared pair that
-overlaps, the replay position of the first must be smaller. A violation throws
-`IllegalStateException` naming both draws' types and rectangles. Logging alone would let a wrong
-picture through.
+The greedy sorter counts overlapping predecessors per draw and prefers the earliest ready entry
+of the current type. It does not solve for the global minimum batch count. The default assertion
+recomputes bounds from the recorded vertices and checks the replay position of overlapping pairs.
+A violation throws `IllegalStateException` with both draw types and rectangles. Geometry order
+assertions complement output checks with native content and actual transparency.
 
 ## Measurement
 
 `-Dkotlinmcui.flush.stats=true` prints `FLUSHFRAME count= alts= runs= order= scissors= us=
-frame_us=`. Under the switch `count` is the replayed batch count, `alts` the type changes of the
-submitted sequence, and `us` the time spent in the replay (flush plus draw) rather than in
-`GuiGraphics.flush()` alone.
+frame_us=`. `count` records instrumented submissions, `alts` the replay type changes, and `scissors`
+the forced submissions at clip transitions. `us` measures the instrumented submit work, including
+the replayed batch's flush and draw. `frame_us` measures the host's DSL frame from before tree
+build through frame-end replay. Both use a wall clock. `-Dkotlinmcui.order.stats=true` enables the
+additional declared-run counts and estimates. These properties are enabled by their presence.
+
+The `a7a7fa2` commit reports 30 stable frames on `TestLayoutPage`, 41→5 submissions, 38→3 type
+changes, 1841→421 µs submitting, and a 5116→3306 µs DSL frame median. It also records nine pages with
+identical pixels in a private game directory. The paired Core commit `f8d1a91` reports a separate
+frame median of 6186→3058 µs with the same submission and type-change counts.
+Keep the two receipts separate. This baseline's recent in-client check opened the layout and scroll
+pages and scrolled a list. It did not repeat the performance measurements.
 
 ## Verifying a picture against a baseline
 
