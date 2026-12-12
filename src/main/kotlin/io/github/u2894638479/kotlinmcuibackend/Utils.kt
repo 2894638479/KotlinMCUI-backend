@@ -2,6 +2,7 @@ package io.github.u2894638479.kotlinmcuibackend
 
 import com.mojang.blaze3d.platform.NativeImage
 import io.github.u2894638479.kotlinmcui.backend.DslPlatformUtils
+import io.github.u2894638479.kotlinmcui.backend.DslRootScreenFactory
 import io.github.u2894638479.kotlinmcui.backend.DslRootUtils
 import io.github.u2894638479.kotlinmcui.image.ImageHolder
 import io.github.u2894638479.kotlinmcui.image.ImageSource
@@ -25,6 +26,10 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
 internal object Utils: DslPlatformUtils, DslRootUtils {
+    // Platform utilities are published before Minecraft creates and starts driving its root.
+    override val screenFactory: DslRootScreenFactory<*>?
+        get() = Root.orNull()?.takeIf { Root.isDriving() && !it.isClosed }?.screenFactory
+
     override fun translate(key: String,vararg args: Any?): String? {
         if(!Language.getInstance().has(key)) return null
         return Language.getInstance().getOrDefault(key,key).let {
