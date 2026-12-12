@@ -1,6 +1,15 @@
 # Changelog
 
-发布的正文从这里取：`publishMods` 的 `changelog` 读整个文件，所以**每次发版前在这里加一节**。
+发版时，`publishMods` 使用与发行 tag 同名的二级标题下的正文。
+
+## v1.0.0-alpha.20-fabric-1.20.1
+
+Requires Minecraft 1.20.1 on Fabric, Java 17 or later, and KotlinMCUI Core `1.0.0-alpha.33`.
+
+- Fabric 后端独立持有游戏界面的 Root，并使用当前 Core 的平台接口。
+- 返回上一级页面时保留父页状态。关闭子页时，即使页面清理报告普通异常，也会完成已接受的返回操作。
+- Modrinth 和 CurseForge 将 Fabric API、Fabric Language Kotlin 和 KotlinMCUI Core 列为必需依赖。Mod Menu 仍是可选项。
+- Gradle 和 JitPack 依赖提供重映射后的后端 JAR 和对应源码，Maven 坐标为 `com.github.2894638479:KotlinMCUI-backend:v1.0.0-alpha.20-fabric-1.20.1`。
 
 ## v1.0.0-alpha.18
 

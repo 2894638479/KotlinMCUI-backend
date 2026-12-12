@@ -4,10 +4,10 @@ name: release
 # there; the branch name never decides a release.
 #
 # Each branch builds a different jar and therefore has its own version and tag. The tag is
-# v<version> with the '+' separators turned into '-', e.g. v1.0.0-alpha.18-fabric-1.20.1.
+# v<version> with the '+' separators turned into '-', e.g. v1.0.0-alpha.20-fabric-1.20.1.
 on:
   push:
-    tags: ['v*']
+    tags: ['v*-fabric-1.20.1']
 
 # Two tags pushed together must not publish at the same time.
 concurrency:
@@ -22,19 +22,21 @@ jobs:
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: validate gradle wrapper
         uses: gradle/actions/wrapper-validation@v6
       - name: setup jdk
         uses: actions/setup-java@v6
         with:
-          java-version: '17'
+          java-version: '21'
           distribution: 'microsoft'
       - name: make gradle wrapper executable
         run: chmod +x ./gradlew
       # The tag is the version this branch builds. Refusing to publish when they disagree keeps the
       # two from drifting into "the jar says one thing, the tag another".
-      - name: the tag and the version must agree
-        run: ./gradlew assertReleaseTag
+      - name: verify tag, release notes, build and Maven publication
+        run: ./gradlew assertReleaseTag build publishToMavenLocal
       - name: publish
         run: ./gradlew publishMods
         env:

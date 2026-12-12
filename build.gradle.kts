@@ -1,9 +1,11 @@
+import me.modmuss50.mpp.PublishModTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("fabric-loom")
     kotlin("jvm")
     id("me.modmuss50.mod-publish-plugin") version "2.2.1"
+    `maven-publish`
 }
 
 /** Reads a value from `gradle.properties`, failing the build when it is missing. */
@@ -37,6 +39,9 @@ val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
 val fabric_kotlin_version = gradleProperty("fabric_kotlin_version")
 val mod_menu_version = gradleProperty("mod_menu_version")
+val githubMavenGroup = "com.github.2894638479"
+val coreArtifact = "KotlinMCUI"
+val coreMavenVersion = "v$kotlinmcui_version"
 
 base.archivesName = archives_base_name
 
@@ -114,7 +119,7 @@ dependencies {
         implementation(files(jarFile.path))
         compileOnly(files(sourceFile.path))
     } else {
-        implementation("com.github.2894638479:KotlinMCUI:v$kotlinmcui_version")
+        implementation("$githubMavenGroup:$coreArtifact:$coreMavenVersion")
     }
 }
 
@@ -122,6 +127,7 @@ kotlin {
     jvmToolchain(toolkit_version.toInt())
     compilerOptions {
         jvmTarget.set(JvmTarget.valueOf("JVM_$java_version"))
+        freeCompilerArgs.add("-Xjdk-release=$java_version")
     }
 }
 
@@ -129,6 +135,10 @@ java {
     withSourcesJar()
     sourceCompatibility = JavaVersion.valueOf("VERSION_$java_version")
     targetCompatibility = JavaVersion.valueOf("VERSION_$java_version")
+}
+
+tasks.withType<JavaCompile>().configureEach {
+    options.release.set(java_version.toInt())
 }
 
 val sourcesJar = tasks.named<Jar>("sourcesJar").get()
@@ -172,33 +182,55 @@ tasks.processResources {
     filesMatching("fabric.mod.json") { expand(map) }
 }
 
-// The tag this build publishes under. A tag build takes it from the ref; a local build only needs a
-// name, because the release workflow is the only publisher now - nothing publishes from a branch push.
+// The Maven version and the release tag identify the same remapped build.
 val versionTag = "v$version".replace('+','-')
-val releaseTag = providers.environmentVariable("GITHUB_REF_NAME").orNull?.takeIf { it.isNotBlank() }
-    ?: versionTag
 
-tasks.register("assertReleaseTag") {
-    group = "publishing"
-    description = "Fails unless the tag being built is the version this branch builds."
-    doLast {
-        val ref = providers.environmentVariable("GITHUB_REF_NAME").orNull
-            ?: error("GITHUB_REF_NAME is not set: this task runs in the release workflow, on a tag")
-        // Against the version, not against releaseTag: releaseTag is read from this same variable, so
-        // comparing the two would only prove the variable equals itself.
-        check(ref == versionTag) {
-            "the tag '$ref' does not match '$versionTag', which is this branch's version"
+publishing {
+    publications.create<MavenPublication>("mavenJava") {
+        groupId = githubMavenGroup
+        artifactId = archives_base_name
+        version = versionTag
+        artifact(tasks.remapJar)
+        artifact(tasks.remapSourcesJar)
+        pom {
+            name.set(mod_name)
+            description.set(mod_description)
+            url.set(mod_github)
+            // The sibling file dependency is for local compilation. Consumers resolve Core by its
+            // published coordinate even when this build used the sibling.
+            withXml {
+                val dependency = asNode().appendNode("dependencies").appendNode("dependency")
+                dependency.appendNode("groupId", githubMavenGroup)
+                dependency.appendNode("artifactId", coreArtifact)
+                dependency.appendNode("version", coreMavenVersion)
+                dependency.appendNode("scope", "compile")
+            }
         }
     }
 }
 
-val changelogText = layout.projectDirectory.file("CHANGELOG.md").asFile
-    .takeIf { it.isFile }?.readText()?.trim().orEmpty()
-    .ifEmpty { "no changelog." }
+val changelogText = file("CHANGELOG.md").readText().replace("\r\n", "\n")
+    .substringAfter("## $versionTag\n", "").substringBefore("\n## ").trim()
+
+val assertReleaseTag = tasks.register("assertReleaseTag") {
+    group = "publishing"
+    description = "Fails unless the tag being built is the version this branch builds."
+    doLast {
+        val ref = providers.environmentVariable("GITHUB_REF").orNull
+        check(ref == "refs/tags/$versionTag") {
+            "expected refs/tags/$versionTag to publish this build, got ${ref ?: "no ref"}"
+        }
+        check(changelogText.isNotBlank()) { "missing release notes for $versionTag" }
+    }
+}
+
+tasks.withType<PublishModTask>().configureEach {
+    dependsOn(assertReleaseTag)
+}
 
 publishMods {
     file = tasks.remapJar.get().archiveFile
-    additionalFiles.from(sourcesJar.archiveFile, tasks.jar)
+    additionalFiles.from(tasks.remapSourcesJar)
     changelog = changelogText
     type = when {
         mod_version.contains("SNAPSHOT",true) -> ALPHA
@@ -235,6 +267,6 @@ publishMods {
         accessToken = providers.environmentVariable("GITHUB_TOKEN")
         repository = "2894638479/KotlinMCUI-backend"
         commitish = providers.environmentVariable("GITHUB_SHA").orNull ?: branch
-        tagName = releaseTag
+        tagName = versionTag
     }
 }
