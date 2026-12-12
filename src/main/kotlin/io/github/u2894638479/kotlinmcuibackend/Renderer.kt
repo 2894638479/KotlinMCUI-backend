@@ -2,8 +2,8 @@ package io.github.u2894638479.kotlinmcuibackend
 
 import com.mojang.blaze3d.pipeline.RenderPipeline
 import com.mojang.blaze3d.vertex.VertexConsumer
-import io.github.u2894638479.kotlinmcui.backend.DslBackendRenderer
-import io.github.u2894638479.kotlinmcui.backend.DslBackendTriangles
+import io.github.u2894638479.kotlinmcui.backend.DslRootRenderer
+import io.github.u2894638479.kotlinmcui.image.ImageSource
 import io.github.u2894638479.kotlinmcui.backend.fillRect
 import io.github.u2894638479.kotlinmcui.backend.renderImage
 import io.github.u2894638479.kotlinmcui.context.DslScaleContext
@@ -15,7 +15,6 @@ import io.github.u2894638479.kotlinmcui.math.Measure
 import io.github.u2894638479.kotlinmcui.math.px
 import io.github.u2894638479.kotlinmcui.math.rect.*
 import io.github.u2894638479.kotlinmcui.math.transform.Transform
-import io.github.u2894638479.kotlinmcuibackend.Matrix3x2fExt
 import io.github.u2894638479.kotlinmcui.text.DslFont
 import io.github.u2894638479.kotlinmcui.text.DslGlyph
 import io.github.u2894638479.kotlinmcui.text.DslRenderableChar
@@ -26,7 +25,6 @@ import net.minecraft.client.gui.render.TextureSetup
 import net.minecraft.client.gui.screens.Screen
 import net.minecraft.client.gui.screens.inventory.tooltip.TooltipRenderUtil
 import net.minecraft.client.renderer.RenderPipelines
-import net.minecraft.client.renderer.state.gui.BlitRenderState
 import net.minecraft.client.renderer.state.gui.GlyphRenderState
 import net.minecraft.client.renderer.state.gui.GuiElementRenderState
 import net.minecraft.core.component.DataComponents
@@ -40,17 +38,18 @@ import net.minecraft.util.RandomSource
 import org.joml.Matrix3x2f
 import kotlin.math.roundToInt
 
-internal object Renderer: DslBackendRenderer<GuiGraphics>, DslBackendTriangles<GuiGraphics> {
+internal object Renderer: DslRootRenderer<GuiGraphics> {
     override val guiScale get() = Minecraft.getInstance().window.guiScale.toDouble()
-    context(renderParam: GuiGraphics)
-    override fun flush() = renderParam.nextStratum()
+
+    private fun ImageHolder.texture(): Identifier? =
+        (source as? ImageSource.Resource)?.let { Identifier.tryParse(it.location) }
     // The widget textures and their source rectangles are constant, so they are built
     // once instead of on every frame of every button, slot and container.
     private val buttonImages = arrayOf(
-        ImageHolder("minecraft:textures/gui/sprites/widget/slider.png",200.px,20.px),
-        ImageHolder("minecraft:textures/gui/sprites/widget/slider_highlighted.png",200.px,20.px),
-        ImageHolder("minecraft:textures/gui/sprites/widget/button.png",200.px,20.px),
-        ImageHolder("minecraft:textures/gui/sprites/widget/button_highlighted.png",200.px,20.px),
+        ImageHolder(ImageSource.Resource("minecraft:textures/gui/sprites/widget/slider.png"),200.px,20.px),
+        ImageHolder(ImageSource.Resource("minecraft:textures/gui/sprites/widget/slider_highlighted.png"),200.px,20.px),
+        ImageHolder(ImageSource.Resource("minecraft:textures/gui/sprites/widget/button.png"),200.px,20.px),
+        ImageHolder(ImageSource.Resource("minecraft:textures/gui/sprites/widget/button_highlighted.png"),200.px,20.px),
     )
     private val buttonUv = Rect(0.px,0.px,200.px,20.px)
     private val buttonUvInner = buttonUv.expand(-3.px)
@@ -86,12 +85,13 @@ internal object Renderer: DslBackendRenderer<GuiGraphics>, DslBackendTriangles<G
 
     context(renderParam: GuiGraphics)
     override fun renderTriangles(vertices: FloatArray, colors: IntArray, image: ImageHolder?) {
-        val img = image?.takeIf { !it.isEmpty }
+        if (image?.isEmpty == true) return
+        val img = image
         val stride = if (img == null) 2 else 4
         // A malformed list is a caller bug; drawing nothing beats drawing garbage.
         if (colors.size * stride != vertices.size || colors.size % 3 != 0) return
         val texture = img?.let {
-            Minecraft.getInstance().textureManager.getTexture(Identifier.tryParse(it.id) ?: return)
+            Minecraft.getInstance().textureManager.getTexture(it.texture() ?: return)
         }
         val imageW = if (img == null) 0f else img.width.pixelsOrElse<Float> { return }
         val imageH = if (img == null) 0f else img.height.pixelsOrElse<Float> { return }
@@ -134,7 +134,8 @@ internal object Renderer: DslBackendRenderer<GuiGraphics>, DslBackendTriangles<G
         val scissor = renderParam.scissorStack.peek()
         // Every vertex is kept in a field of the deferred element: the draw is only
         // built at flush time, so it cannot share a scratch buffer.
-        if (image == null || image.isEmpty || uv == null) {
+        if (image?.isEmpty == true) return
+        if (image == null || uv == null) {
             renderParam.guiRenderState.addGuiElement(object : GuiElementRenderState {
                 override fun buildVertices(vertexConsumer: VertexConsumer) {
                     vertexConsumer.addVertexWith2DPose(pose, l, t).color(lt)
@@ -151,7 +152,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics>, DslBackendTriangles<G
             })
             return
         }
-        val texture = Minecraft.getInstance().textureManager.getTexture(Identifier.tryParse(image.id) ?: return)
+        val texture = Minecraft.getInstance().textureManager.getTexture(image.texture() ?: return)
         val imageW = image.width.pixelsOrElse<Float> { return }
         val imageH = image.height.pixelsOrElse<Float> { return }
         val ul = uv.left.pixelsOrElse<Float> { return } / imageW
@@ -174,11 +175,11 @@ internal object Renderer: DslBackendRenderer<GuiGraphics>, DslBackendTriangles<G
         })
     }
 
-    private val containerImage = ImageHolder("minecraft:textures/gui/container/blast_furnace.png",256.px,256.px)
+    private val containerImage = ImageHolder(ImageSource.Resource("minecraft:textures/gui/container/blast_furnace.png"),256.px,256.px)
     private val containerUv = Rect(0.px,0.px,176.px,166.px)
     private val containerUvInner = Rect(3.px,3.px,173.px,163.px)
     private val containerTileUv = Rect(4.px,4.px,52.px,78.px)
-    private val slotImage = ImageHolder("minecraft:textures/gui/container/inventory.png",256.px,256.px)
+    private val slotImage = ImageHolder(ImageSource.Resource("minecraft:textures/gui/container/inventory.png"),256.px,256.px)
     private val slotUv = Rect(7.px,141.px,25.px,159.px)
     private val slotUvInner = Rect(8.px,142.px,24.px,158.px)
 
@@ -205,7 +206,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics>, DslBackendTriangles<G
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderItem(rect: Rect, item: String, count:Int, damage:Double?, enchanted: Boolean) {
         val item = BuiltInRegistries.ITEM.getOptional(Identifier.tryParse(item))
-        if(!item.isPresent) renderImage(ImageHolder("missing", 16.px, 16.px),rect,Rect(0.px,0.px,16.px,16.px),Color.WHITE)
+        if(!item.isPresent) renderImage(ImageHolder(ImageSource.Resource("missing"), 16.px, 16.px),rect,Rect(0.px,0.px,16.px,16.px),Color.WHITE)
         else stack {
             val itemStack = try {
                 item.get().defaultInstance
@@ -224,14 +225,14 @@ internal object Renderer: DslBackendRenderer<GuiGraphics>, DslBackendTriangles<G
 
     context(renderParam: GuiGraphics)
     override fun withScissor(rect: Rect, block: () -> Unit) {
-        flush()
+        renderParam.nextStratum()
         rect.toInt().run {
             renderParam.enableScissor(left,top,right,bottom)
         }
         try {
             if(renderParam.scissorStack.peek()?.run { width <= 0 || height <= 0 } == true) return
             block()
-            flush()
+            renderParam.nextStratum()
         } finally {
             renderParam.disableScissor()
         }

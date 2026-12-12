@@ -1,8 +1,6 @@
 package io.github.u2894638479.kotlinmcuibackend
 
-import io.github.u2894638479.kotlinmcui.backend.DslBackendInput
-import io.github.u2894638479.kotlinmcui.backend.InternalBackend
-import io.github.u2894638479.kotlinmcui.container.TopComponent
+import io.github.u2894638479.kotlinmcui.backend.DslRootInput
 import io.github.u2894638479.kotlinmcui.input.Key
 import io.github.u2894638479.kotlinmcui.input.KeyModifiers
 import io.github.u2894638479.kotlinmcui.input.MouseButton
@@ -14,8 +12,6 @@ import io.github.u2894638479.kotlinmcui.math.rect.Rect
 import io.github.u2894638479.kotlinmcui.math.rect.toInt
 import io.github.u2894638479.kotlinmcui.text.CodePoints
 import it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.launch
 import net.minecraft.client.Minecraft
 import net.minecraft.client.input.PreeditEvent
 import org.lwjgl.glfw.*
@@ -69,8 +65,17 @@ private fun glfwModsToKeyModifiers(mods: Int) = KeyModifiers(
     numLock = (mods and GLFW_MOD_NUM_LOCK) != 0
 )
 
-@OptIn(InternalBackend::class)
-internal object Input : DslBackendInput {
+// GLFW pointers are valid only for the duration of their callback. Dispatch synchronously
+// on the client thread; let vanilla receive events the DSL could not handle.
+private inline fun <T> guarded(what: String, fallback: T, block: () -> T): T =
+    try {
+        block()
+    } catch(e: Exception) {
+        dslLogger.error("kotlinmcui failed to handle $what", e)
+        fallback
+    }
+
+internal object Input : DslRootInput {
     override var mouse = Position(0.px,0.px)
         private set
     override fun isKeyDown(key: Key): Boolean {
@@ -86,108 +91,91 @@ internal object Input : DslBackendInput {
         GLFW.glfwSetPreeditCursorRectangle(Minecraft.getInstance().window.handle(),rect.left,rect.top,rect.width,rect.height)
     }
 
-    private inline val top get() = TopComponent
-    // Taken from Utils rather than DefaultBackend: DefaultBackend's class initializer
-    // reads Input's delegating fields, so going through it here would make the two
-    // classes initialize each other and leave one of them half-built.
-    private val scope = CoroutineScope(Utils.mainDispatcher)
+    private inline val top get() = Root.get().component
 
     fun register(window: Long) {
+        // Touch the key tables here on purpose: a malformed table then fails at startup, where
+        // the verification run sees it, instead of inside a callback on the first key press.
+        dslLogger.info("input callbacks registered (${glfwToKey.size} keys mapped)")
         var cursorPosCallback: GLFWCursorPosCallbackI? = null
         cursorPosCallback = GLFW.glfwSetCursorPosCallback(window) { window,x,y ->
             val mouse = Position(x.px,y.px)
             this.mouse = mouse
-            context(mouse) { top.mouseMove() }
-            cursorPosCallback!!.invoke(window,x,y)
-        }!!
+            guarded("a cursor move", Unit) { context(mouse) { top.mouseMove() } }
+            cursorPosCallback?.invoke(window,x,y)
+        }
 
         var mouseButtonCallback: GLFWMouseButtonCallbackI? = null
         mouseButtonCallback = GLFW.glfwSetMouseButtonCallback(window) { window,button,action,mods ->
-            scope.launch {
-                val result = context(mouse, glfwModsToKeyModifiers(mods)) {
+            val result = guarded("a mouse button", false) {
+                context(mouse, glfwModsToKeyModifiers(mods)) {
                     when(action) {
                         GLFW_PRESS -> top.mouseDown(MouseButton.from(button))
                         GLFW_RELEASE -> top.mouseUp(MouseButton.from(button))
                         else -> error("unknown mouse action $action")
                     }
                 }
-                if(!result) mouseButtonCallback!!(window,button,action,mods)
             }
+            if(!result) mouseButtonCallback?.invoke(window,button,action,mods)
         }
 
         var scrollCallback: GLFWScrollCallbackI? = null
         scrollCallback = GLFW.glfwSetScrollCallback(window) { window,x,y ->
-            scope.launch {
+            val consumed = guarded("a scroll", false) {
                 context(mouse) {
                     val remainX = top.mouseScrollHorizontal(x)
                     val remainY = top.mouseScrollVertical(y)
-                    if(remainX != 0.0 || remainY != 0.0) {
-                        scrollCallback!!(window,x,y)
-                    }
+                    remainX == 0.0 && remainY == 0.0
                 }
             }
+            if(!consumed) scrollCallback?.invoke(window,x,y)
         }
 
         var dropCallback: GLFWDropCallbackI? = null
         dropCallback = GLFW.glfwSetDropCallback(window) { window,n,ptr ->
-            scope.launch {
-                val paths = Array(n) { Path(GLFWDropCallback.getName(ptr,it)) }
-                context(mouse) {
-                    if(!top.dropFiles(paths)) {
-                        dropCallback!!(window,n,ptr)
-                    }
-                }
-            }
+            val paths = Array(n) { Path(GLFWDropCallback.getName(ptr,it)) }
+            val handled = guarded("a file drop", false) { context(mouse) { top.dropFiles(paths) } }
+            if(!handled) dropCallback?.invoke(window,n,ptr)
         }
 
         var keyCallback: GLFWKeyCallbackI? = null
         keyCallback = GLFW.glfwSetKeyCallback(window) { window,glfwKey,scancode,action,mods ->
-            scope.launch {
-                val key = glfwKeyToKey(glfwKey)
-                val result = context(glfwModsToKeyModifiers(mods)) {
+            val key = glfwKeyToKey(glfwKey)
+            val result = guarded("a key", false) {
+                context(glfwModsToKeyModifiers(mods)) {
                     when(action) {
                         GLFW_PRESS,GLFW_REPEAT -> top.keyDown(key,scancode)
                         GLFW_RELEASE -> top.keyUp(key,scancode)
                         else -> error("unknown key action $action")
                     }
                 }
-                if(!result) keyCallback!!(window,glfwKey,scancode,action,mods)
             }
+            if(!result) keyCallback?.invoke(window,glfwKey,scancode,action,mods)
         }
 
         var charCallback: GLFWCharCallbackI? = null
         charCallback = GLFW.glfwSetCharCallback(window) { window, codepoint ->
-            scope.launch {
-                if(!Character.isValidCodePoint(codepoint)) {
-                    charCallback!!.invoke(window,codepoint)
-                    return@launch
-                }
-                // A supplementary code point is one event but two UTF-16 units, and
-                // the framework's text events are char based.
-                val chars = String(Character.toChars(codepoint))
-                val handled = top.charTyped(chars[0])
-                if(handled) for(i in 1 until chars.length) top.charTyped(chars[i])
-                if(!handled) {
-                    charCallback!!.invoke(window,codepoint)
-                }
+            val handled = guarded("a typed character", false) {
+                if (!Character.isValidCodePoint(codepoint)) return@guarded false
+                // Only consume the surrogate pair together, never half of an event.
+                val chars = Character.toChars(codepoint)
+                if (!top.charTyped(chars[0])) return@guarded false
+                if (chars.size == 2) top.charTyped(chars[1])
+                true
             }
+            if (!handled) charCallback?.invoke(window, codepoint)
         }
 
         var preeditCallback: GLFWPreeditCallbackI? = null
-        preeditCallback = GLFW.glfwSetPreeditCallback(window) { window, preeditSize, preeditPtr, blockCount, blockSizesPtr, focusedBlock, caret ->
-            val event = PreeditEvent.createFromCallback(preeditSize,preeditPtr,blockCount,blockSizesPtr,focusedBlock,caret)
-            val info = PreeditInfo(event?.blocks?.map { CodePoints.Const(it) } ?: emptyList(),focusedBlock, caret)
-            top.globalPreedit(info)
-            // While a focused component reports a preedit area the framework draws the
-            // composition itself; otherwise the platform's own text input must still
-            // receive the event.
-            if(!top.preeditUsing) {
-                preeditCallback!!(window,preeditSize,preeditPtr,blockCount,blockSizesPtr,focusedBlock,caret)
+        preeditCallback = GLFW.glfwSetPreeditCallback(window) { window, size, ptr, count, sizes, focused, caret ->
+            val handled = guarded("IME preedit", false) {
+                val event = PreeditEvent.createFromCallback(size, ptr, count, sizes, focused, caret)
+                val blocks = event?.blocks?.map { CodePoints.Const(it) }.orEmpty()
+                top.globalPreedit(PreeditInfo(blocks, focused, caret))
+                Root.get().preeditUsing
             }
+            // Vanilla text boxes still need composition when no DSL editor has focus.
+            if (!handled) preeditCallback?.invoke(window, size, ptr, count, sizes, focused, caret)
         }
-
-        // Logged so a failure to apply the mixin that calls this is visible in the
-        // log rather than showing up as "the game ignores my UI".
-        dslLogger.info("input callbacks registered")
     }
 }

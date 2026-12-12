@@ -80,7 +80,10 @@ dependencies {
     minecraft("com.mojang:minecraft:$minecraft_version")
     implementation("net.fabricmc:fabric-loader:$loader_version")
     implementation("net.fabricmc:fabric-language-kotlin:$fabric_kotlin_version")
-    implementation("com.terraformersmc:modmenu:$mod_menu_version")
+    compileOnly("com.terraformersmc:modmenu:$mod_menu_version")
+    runtimeOnly("com.terraformersmc:modmenu:$mod_menu_version")
+    // Its resource loader registers language files and textures from the Core jar.
+    runtimeOnly("net.fabricmc.fabric-api:fabric-api:0.154.2+26.2")
     val jarFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version.jar")
     val sourceFile = file("../kotlinmcui/build/libs/kotlinmcui-$kotlinmcui_version-sources.jar")
     if(jarFile.exists() && sourceFile.exists()) {
@@ -139,6 +142,7 @@ tasks.processResources {
         "loader_version_range" to loader_version_range,
         "fabric_kotlin_version" to fabric_kotlin_version,
         "mod_menu_version" to mod_menu_version,
+        "modmenu_entry" to "io.github.u2894638479.kotlinmcuibackend.Entry\$ModMenu",
     )
     inputs.properties(map)
     filesMatching("fabric.mod.json") { expand(map) }
@@ -172,7 +176,7 @@ publishMods {
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
         optional("modmenu")
-        requires("fabric-language-kotlin","kotlinmcui")
+        requires("fabric-api", "fabric-language-kotlin", "kotlinmcui")
         minecraftVersionRange {
             start = minecraft_version
             end = minecraft_version
@@ -182,7 +186,7 @@ publishMods {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
         optional("modmenu")
-        requires("fabric-language-kotlin","kotlinmcui")
+        requires("fabric-api", "fabric-language-kotlin", "kotlinmcui")
         client = true
         server = false
         minecraftVersionRange {

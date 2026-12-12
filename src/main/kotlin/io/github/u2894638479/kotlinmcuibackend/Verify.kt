@@ -1,70 +1,25 @@
 package io.github.u2894638479.kotlinmcuibackend
 
-import io.github.u2894638479.kotlinmcui.backend.InternalBackend
-import io.github.u2894638479.kotlinmcui.logger.dslLogger
-import io.github.u2894638479.kotlinmcui.test.verifyPage
-import net.minecraft.client.Minecraft
-import net.minecraft.client.Screenshot
-import java.util.concurrent.atomic.AtomicBoolean
+import io.github.u2894638479.kotlinmcui.backend.DslPreview
+import io.github.u2894638479.kotlinmcui.container.DslRoot
 
-/**
- * In-game smoke check for development.
- *
- * Enabled with `-Dkotlinmcui.verify=<page>`, which the `verifyClient` run
- * configuration sets. Once the game has a screen to show it opens a page on the
- * render thread, lets it render for a few seconds, writes a screenshot into
- * `run/screenshots` and quits, so "does the backend still work in game" is
- * something a machine can answer without a human at the window.
- *
- * The pages themselves live in the framework (`verifyPage`): they are plain DSL and
- * check the framework's contracts, while this file only drives the platform — wait
- * for a screen, open, shoot, quit. `-Dkotlinmcui.verify=1` opens the framework's own
- * test page; any other value names one of its demo pages (`transform`, `translate`,
- * `polygon`, `debug`).
- */
-@InternalBackend
+/** Keep verifyClient's short page names, but let Core own frame timing, capture and exit. */
 internal object Verify {
-    private const val PROPERTY = "kotlinmcui.verify"
-    private const val READY_TIMEOUT_MS = 240_000L
-    private const val POLL_MS = 500L
-    private const val SETTLE_MS = 3_000L
-    private const val RENDER_MS = 8_000L
-
-    fun init() {
-        val spec = System.getProperty(PROPERTY) ?: return
-        val mc = Minecraft.getInstance()
-        val ready = AtomicBoolean(false)
-        Thread({
-            val deadline = System.currentTimeMillis() + READY_TIMEOUT_MS
-            while (!ready.get() && System.currentTimeMillis() < deadline) {
-                mc.execute { ready.set(mc.gui.screen() != null) }
-                Thread.sleep(POLL_MS)
+    fun start(root: DslRoot) {
+        val spec = System.getProperty("kotlinmcui.verify")
+        if (spec != null && System.getProperty("kotlinmcui.preview") == null) {
+            val page = when (spec) {
+                "transform" -> "test.TestTransformPage"
+                "translate" -> "test.TestTranslationPage"
+                "polygon" -> "test.TestPolygonPage"
+                "color" -> "test.TestColorPage"
+                "debug" -> "test.TestEntry\$DebugOverlay#overlay"
+                "entrypage" -> "entry.DslEntryPage"
+                else -> "test.TestEntry\$TestPage#gui"
             }
-            if (!ready.get()) {
-                dslLogger.warn("verify: the game never reached a screen, giving up")
-                mc.execute { mc.stop() }
-                return@Thread
-            }
-
-            Thread.sleep(SETTLE_MS)
-            mc.execute {
-                try {
-                    val holder = DefaultBackend.create("DSL Entry") { verifyPage(spec) }
-                    mc.gui.setScreen(holder.screen)
-                    dslLogger.info("verify: opened page '$spec'")
-                } catch (e: Throwable) {
-                    dslLogger.error("verify: opening page '$spec' failed", e)
-                }
-            }
-
-            Thread.sleep(RENDER_MS)
-            mc.execute {
-                Screenshot.grab(mc, false)
-                dslLogger.info("verify: screenshot written")
-            }
-
-            Thread.sleep(SETTLE_MS)
-            mc.execute { mc.stop() }
-        }, "kotlinmcui-verify").apply { isDaemon = true }.start()
+            System.setProperty("kotlinmcui.preview", "io.github.u2894638479.kotlinmcui.$page")
+            System.setProperty("kotlinmcui.preview.capture", "true")
+        }
+        DslPreview.start(root)
     }
 }
