@@ -197,7 +197,7 @@ publishMods {
     curseforge {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
-        requires("kotlinmcui")
+        requires("kotlin-for-forge","kotlinmcui")
         client = true
         server = false
         minecraftVersionRange {

@@ -12,8 +12,8 @@ import net.neoforged.neoforge.client.gui.IConfigScreenFactory
 /**
  * The NeoForge entry point.
  *
- * Mod construction is where metadata is readable and the client is not: the backend itself is
- * published later, from the mixin, once the platform can build screens (see MinecraftMixin).
+ * Mod construction is where metadata is readable and the client is not: the platform utilities are
+ * published later, from the mixin, once the client exists (see MinecraftMixin).
  */
 @Mod("kotlinmcuibackend")
 internal class Entry {
@@ -24,7 +24,7 @@ internal class Entry {
             dslLogger.info("kotlinmcuibackend: installed from the mod constructor")
             ModList.get().getModContainerById("kotlinmcuibackend").ifPresent { container ->
                 // The factory only builds its screen when the mod-list button is pressed, long after
-                // the backend has been published.
+                // the host has created its root.
                 container.registerExtensionPoint(IConfigScreenFactory::class.java) {
                     IConfigScreenFactory { _, _ -> ScreenFactory.create("DSL Entry") { DslEntryPage() }.screen }
                 }

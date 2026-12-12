@@ -6,11 +6,12 @@ import com.mojang.blaze3d.vertex.DefaultVertexFormat
 import com.mojang.blaze3d.vertex.Tesselator
 import com.mojang.blaze3d.vertex.VertexConsumer
 import com.mojang.blaze3d.vertex.VertexFormat
-import io.github.u2894638479.kotlinmcui.backend.DslBackendRenderer
+import io.github.u2894638479.kotlinmcui.backend.DslRootRenderer
 import io.github.u2894638479.kotlinmcui.backend.fillRect
 import io.github.u2894638479.kotlinmcui.backend.renderImage
 import io.github.u2894638479.kotlinmcui.context.DslScaleContext
 import io.github.u2894638479.kotlinmcui.image.ImageHolder
+import io.github.u2894638479.kotlinmcui.image.ImageSource
 import io.github.u2894638479.kotlinmcui.image.ImageStrategy
 import io.github.u2894638479.kotlinmcui.math.Color
 import io.github.u2894638479.kotlinmcui.math.Measure
@@ -36,20 +37,20 @@ import net.minecraft.resources.ResourceLocation
 import org.joml.Matrix4f
 import kotlin.math.roundToInt
 
-internal object Renderer: DslBackendRenderer<GuiGraphics> {
+internal object Renderer: DslRootRenderer<GuiGraphics> {
     /** `TooltipRenderUtil`'s own background colour, which it no longer applies by itself. */
     private const val TOOLTIP_BACKGROUND = -267386864
 
     override val guiScale get() = Minecraft.getInstance().window.guiScale
     context(renderParam: GuiGraphics)
-    override fun flush() = renderParam.flush()
+    private fun flush() = renderParam.flush()
     context(renderParam:GuiGraphics, ctx: DslScaleContext)
     override fun renderButton(rect: Rect, highlighted: Boolean, active: Boolean, color: Color) = withColor(color){
         if(rect.isEmpty) return@withColor
         val imageId = "minecraft:textures/gui/sprites/widget/" +
                 (if(active) "button" else "slider") +
                 if(highlighted) "_highlighted.png" else ".png"
-        val image = ImageHolder(imageId,200.px,20.px)
+        val image = ImageHolder(ImageSource.Resource(imageId),200.px,20.px)
         val uvOuter = Rect(0.px,0.px,200.px,20.px)
         ImageStrategy.nineSlice(uvOuter,uvOuter.expand(-3.px),ctx.scale).render(rect,image,color)
     }
@@ -70,7 +71,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
         val quad = rect.toFloat().ifEmpty { return }
         if(image != null) {
             if(image.isEmpty || uv == null) return
-            val texture = ResourceLocation.tryParse(image.id) ?: return
+            val texture = ResourceLocation.tryParse((image.source as? ImageSource.Resource)?.location ?: return) ?: return
             // `innerBlit` draws at once, so anything already batched has to reach the screen first.
             flush()
             renderParam.innerBlit(
@@ -110,12 +111,12 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderContainer(rect: Rect) = ImageStrategy.nineSlice(
         Rect(0.px,0.px,248.px,166.px),Rect(3.px,3.px,245.px,163.px),ctx.scale
-    ).render(rect,ImageHolder("minecraft:textures/gui/demo_background.png",256.px,256.px),Color.WHITE)
+    ).render(rect,ImageHolder(ImageSource.Resource("minecraft:textures/gui/demo_background.png"),256.px,256.px),Color.WHITE)
 
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderSlot(rect: Rect) = ImageStrategy.nineSlice(
         Rect(7.px,141.px,25.px,159.px),Rect(8.px,142.px,24.px,158.px),ctx.scale
-    ).render(rect,ImageHolder("minecraft:textures/gui/container/inventory.png",256.px,256.px),Color.WHITE)
+    ).render(rect,ImageHolder(ImageSource.Resource("minecraft:textures/gui/container/inventory.png"),256.px,256.px),Color.WHITE)
 
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderTooltip(rect: Rect) {
@@ -131,7 +132,7 @@ internal object Renderer: DslBackendRenderer<GuiGraphics> {
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderItem(rect: Rect, item: String, count:Int, damage:Double?, enchanted: Boolean) {
         val item = BuiltInRegistries.ITEM.getOptional(ResourceLocation.tryParse(item))
-        if(!item.isPresent) renderImage(ImageHolder("missing", 16.px, 16.px),rect,Rect(0.px,0.px,16.px,16.px),Color.WHITE)
+        if(!item.isPresent) renderImage(ImageHolder(ImageSource.Resource("missing"), 16.px, 16.px),rect,Rect(0.px,0.px,16.px,16.px),Color.WHITE)
         else stack {
             RenderSystem.disableDepthTest()
             val itemStack = item.get().defaultInstance.also {

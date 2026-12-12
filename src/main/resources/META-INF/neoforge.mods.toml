@@ -1,5 +1,5 @@
 modLoader = "kotlinforforge"
-loaderVersion = "[0,)"
+loaderVersion = "[5,6)"
 issueTrackerURL = "${mod_issues}"
 license = "${license}"
 
@@ -18,21 +18,28 @@ config = "kotlinmcuibackend.mixin.json"
 
 [[dependencies.${mod_id}]]
 modId = "neoforge"
-mandatory = true
+type = "required"
 versionRange = "${loader_version_range}"
 ordering = "NONE"
 side = "BOTH"
 
 [[dependencies.${mod_id}]]
 modId = "minecraft"
-mandatory = true
+type = "required"
 versionRange = "${minecraft_version_range}"
 ordering = "NONE"
 side = "BOTH"
 
 [[dependencies.${mod_id}]]
+modId = "kotlinforforge"
+type = "required"
+versionRange = "[${kff_version},6)"
+ordering = "NONE"
+side = "BOTH"
+
+[[dependencies.${mod_id}]]
 modId = "kotlinmcui"
-mandatory = true
+type = "required"
 versionRange = "${kotlinmcui_version_range}"
 ordering = "NONE"
 side = "BOTH"
