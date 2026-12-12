@@ -5,6 +5,7 @@ import io.github.u2894638479.kotlinmcui.container.DslChild
 import io.github.u2894638479.kotlinmcui.container.DslDataStore
 import io.github.u2894638479.kotlinmcui.container.DslRoot
 import io.github.u2894638479.kotlinmcui.dsl.DslFunction
+import io.github.u2894638479.kotlinmcui.logger.dslLogger
 import io.github.u2894638479.kotlinmcui.math.px
 import net.minecraft.client.Minecraft
 import net.minecraft.client.gui.GuiGraphics
@@ -131,7 +132,15 @@ private class WrappedScreen(title: String, dslFunction: DslFunction) : Screen(Co
         mc.execute {
             if (mc.screen !== this) return@execute
             mc.setScreen(parent)
-            if (mc.screen !== this && child == null) dslScreen.close()
+            if (mc.screen === this || child != null) return@execute
+
+            val wasClosed = dslScreen.isClosed
+            try {
+                dslScreen.close()
+            } catch (failure: Exception) {
+                if (wasClosed || !dslScreen.isClosed) throw failure
+                dslLogger.error("minecraft: cleanup failed while closing page '${dataStore.title}'", failure)
+            }
         }
     }
     override fun isPauseScreen() = dataStore.pauseGame
