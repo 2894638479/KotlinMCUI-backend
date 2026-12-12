@@ -213,7 +213,7 @@ publishMods {
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
         optional("modmenu")
-        requires("fabric-language-kotlin","kotlinmcui")
+        requires("fabric-api", "fabric-language-kotlin", "kotlinmcui")
         minecraftVersionRange {
             start = minecraft_version
             end = minecraft_version
@@ -223,7 +223,7 @@ publishMods {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
         optional("modmenu")
-        requires("fabric-language-kotlin","kotlinmcui")
+        requires("fabric-api", "fabric-language-kotlin", "kotlinmcui")
         client = true
         server = false
         minecraftVersionRange {
