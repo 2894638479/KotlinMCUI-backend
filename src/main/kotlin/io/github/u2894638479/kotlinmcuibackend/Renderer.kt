@@ -57,55 +57,93 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
 
     private fun VertexConsumer.color(color: Color) = setColor(color.rInt,color.gInt,color.bInt,color.aInt)
 
-    /** One packed RGBA colour, in the order `VertexConsumer.setColor(Int)` reads it. */
-    private fun VertexConsumer.colorRgba(rgba: Int) = setColor(rgba)
+    private fun ImageHolder.texture(): ResourceLocation? {
+        val resource = source as? ImageSource.Resource ?: return null
+        return ResourceLocation.tryParse(resource.location)
+    }
 
-    /**
-     * The framework's single drawing primitive. [RenderType.gui] is a `POSITION_COLOR` format with no
-     * texture, so a textured quad cannot travel through it: that case is an immediate `innerBlit`
-     * (the one the game's own `blit` is written on), and everything else is four vertices of the
-     * batch, which keeps a frame of hundreds of rectangles to a handful of draw calls.
-     */
+    // Solid quads stay in GuiGraphics. Flush its batch before an immediate draw and use the
+    // same pose as the batch, including the GUI scale correction made by GameRendererMixin.
+    context(renderParam: GuiGraphics)
+    private inline fun triangles(texture: ResourceLocation?, emit: (VertexConsumer, Matrix4f) -> Unit) {
+        flush()
+        val format = if (texture == null) {
+            RenderSystem.setShader(GameRenderer::getPositionColorShader)
+            DefaultVertexFormat.POSITION_COLOR
+        } else {
+            RenderSystem.setShaderTexture(0, texture)
+            RenderSystem.setShader(GameRenderer::getPositionTexColorShader)
+            DefaultVertexFormat.POSITION_TEX_COLOR
+        }
+        val buffer = Tesselator.getInstance().begin(VertexFormat.Mode.TRIANGLES, format)
+        emit(buffer, renderParam.pose().last().pose())
+        RenderSystem.enableBlend()
+        RenderSystem.defaultBlendFunc()
+        RenderSystem.disableCull()
+        RenderSystem.disableDepthTest()
+        try {
+            BufferUploader.drawWithShader(buffer.buildOrThrow())
+        } finally {
+            RenderSystem.enableDepthTest()
+            RenderSystem.enableCull()
+            RenderSystem.disableBlend()
+        }
+    }
+
     context(renderParam: GuiGraphics)
     override fun renderQuad(rect: Rect, lt: Color, rt: Color, lb: Color, rb: Color, image: ImageHolder?, uv: Rect?) {
         val quad = rect.toFloat().ifEmpty { return }
-        if(image != null) {
-            if(image.isEmpty || uv == null) return
-            val texture = ResourceLocation.tryParse((image.source as? ImageSource.Resource)?.location ?: return) ?: return
-            // `innerBlit` draws at once, so anything already batched has to reach the screen first.
-            flush()
-            renderParam.innerBlit(
-                texture,
-                quad.left.roundToInt(),quad.right.roundToInt(),
-                quad.top.roundToInt(),quad.bottom.roundToInt(),0,
-                (uv.left / image.width).toFloat(),(uv.right / image.width).toFloat(),
-                (uv.top / image.height).toFloat(),(uv.bottom / image.height).toFloat(),
-                lt.rFloat,lt.gFloat,lt.bFloat,lt.aFloat
-            )
+        if (image != null) {
+            val texture = image.texture() ?: return
+            if (uv == null || image.width <= 0.px || image.height <= 0.px) return
+            val u0 = (uv.left / image.width).toFloat()
+            val u1 = (uv.right / image.width).toFloat()
+            val v0 = (uv.top / image.height).toFloat()
+            val v1 = (uv.bottom / image.height).toFloat()
+            if (lt == rt && lt == lb && lt == rb) {
+                flush()
+                renderParam.innerBlit(
+                    texture,
+                    quad.left.roundToInt(),quad.right.roundToInt(),
+                    quad.top.roundToInt(),quad.bottom.roundToInt(),0,
+                    u0,u1,v0,v1,lt.rFloat,lt.gFloat,lt.bFloat,lt.aFloat
+                )
+            } else triangles(texture) { vertex, matrix ->
+                vertex.addVertex(matrix,quad.left,quad.top,0f).setUv(u0,v0).color(lt)
+                vertex.addVertex(matrix,quad.left,quad.bottom,0f).setUv(u0,v1).color(lb)
+                vertex.addVertex(matrix,quad.right,quad.top,0f).setUv(u1,v0).color(rt)
+                vertex.addVertex(matrix,quad.right,quad.top,0f).setUv(u1,v0).color(rt)
+                vertex.addVertex(matrix,quad.left,quad.bottom,0f).setUv(u0,v1).color(lb)
+                vertex.addVertex(matrix,quad.right,quad.bottom,0f).setUv(u1,v1).color(rb)
+            }
             return
         }
         val vertex = renderParam.bufferSource.getBuffer(RenderType.gui())
         val matrix = renderParam.pose().last().pose()
-        vertex.addVertex(matrix,quad.left,quad.top,0f).color(lt)
+        // MC splits QUADS along corners 0–2. Core's diagonal is bottom-left to top-right.
         vertex.addVertex(matrix,quad.left,quad.bottom,0f).color(lb)
         vertex.addVertex(matrix,quad.right,quad.bottom,0f).color(rb)
         vertex.addVertex(matrix,quad.right,quad.top,0f).color(rt)
+        vertex.addVertex(matrix,quad.left,quad.top,0f).color(lt)
     }
 
     context(renderParam: GuiGraphics)
     override fun renderTriangles(vertices: FloatArray, colors: IntArray, image: ImageHolder?) {
-        // A triangle list carries no texture coordinates, so the textured form of the capability is
-        // not available here; a caller that needs one is asking for the quad primitive instead.
-        if(image != null) return
-        val count = colors.size
-        if(count < 3) return
-        flush()
-        val buffer = Tesselator.getInstance().begin(VertexFormat.Mode.TRIANGLES, DefaultVertexFormat.POSITION_COLOR)
-        for(i in 0 until count) {
-            buffer.addVertex(vertices[i * 2],vertices[i * 2 + 1],0f).colorRgba(colors[i])
+        val stride = if (image == null) 2 else 4
+        if (colors.isEmpty() || colors.size % 3 != 0 || vertices.size != stride * colors.size) return
+        val texture = if (image == null) null else image.texture() ?: return
+        val width = image?.width?.pixelsOrElse<Float> { return } ?: 1f
+        val height = image?.height?.pixelsOrElse<Float> { return } ?: 1f
+        if (width <= 0f || height <= 0f) return
+        triangles(texture) { buffer, matrix ->
+            for (i in colors.indices) {
+                val at = i * stride
+                buffer.addVertex(matrix,vertices[at],vertices[at+1],0f)
+                if (texture != null) buffer.setUv(vertices[at+2] / width,vertices[at+3] / height)
+                // Core packs RGBA, whereas VertexConsumer.setColor(Int) expects ARGB.
+                buffer.color(Color(colors[i]))
+            }
         }
-        RenderSystem.setShader(GameRenderer::getPositionColorShader)
-        BufferUploader.drawWithShader(buffer.buildOrThrow())
     }
 
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
