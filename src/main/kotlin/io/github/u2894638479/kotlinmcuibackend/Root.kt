@@ -98,7 +98,12 @@ internal object Root {
 internal object ScreenFactory : DslRootScreenFactory<Screen> {
     override fun create(title: String, dslFunction: DslFunction): DslScreenHolder<Screen> =
         object : DslScreenHolder<Screen> {
-            override fun show() { mc.execute { mc.setScreen(screen) } }
+            override fun show() {
+                mc.execute {
+                    check(!dslScreen.isClosed) { "page '$title' is closed and cannot be shown again" }
+                    mc.setScreen(screen)
+                }
+            }
             override val screen = WrappedScreen(title, dslFunction)
             override val dslScreen get() = screen.dslScreen
         }
@@ -110,13 +115,25 @@ private class WrappedScreen(title: String, dslFunction: DslFunction) : Screen(Co
     val parent = mc.screen
     val dataStore = DslDataStore(
         Utils, Root.get(), title,
-        { mc.execute { mc.setScreen(parent) } }, dslFunction
+        { onClose() }, dslFunction
     )
     val dslScreen = dataStore.dslScreen
-    var child: DslChild? = null
+    private var child: DslChild? = null
     override fun added() { child = Root.get().children.collect(dslScreen) }
-    override fun removed() { Root.get().children.remove(child!!) }
-    override fun onClose() { dslScreen.close() }
+    // Minecraft also removes a screen when a child temporarily covers it.
+    override fun removed() {
+        val mounted = child ?: return
+        Root.get().children.remove(mounted)
+        child = null
+    }
+
+    override fun onClose() {
+        mc.execute {
+            if (mc.screen !== this) return@execute
+            mc.setScreen(parent)
+            if (mc.screen !== this && child == null) dslScreen.close()
+        }
+    }
     override fun isPauseScreen() = dataStore.pauseGame
     // The framework paints its own background (the defaultBackground decorator), so the
     // vanilla dirt overlay must not end up underneath it.
