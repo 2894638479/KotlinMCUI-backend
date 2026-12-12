@@ -27,7 +27,9 @@ import net.minecraft.client.gui.screens.inventory.tooltip.TooltipRenderUtil
 import net.minecraft.client.renderer.RenderPipelines
 import net.minecraft.client.renderer.state.gui.GlyphRenderState
 import net.minecraft.client.renderer.state.gui.GuiElementRenderState
+import net.minecraft.core.component.DataComponentMap
 import net.minecraft.core.component.DataComponents
+import net.minecraft.core.component.PatchedDataComponentMap
 import net.minecraft.core.registries.BuiltInRegistries
 import net.minecraft.network.chat.Component
 import net.minecraft.network.chat.FontDescription
@@ -35,6 +37,7 @@ import net.minecraft.network.chat.Style
 import net.minecraft.network.chat.TextColor
 import net.minecraft.resources.Identifier
 import net.minecraft.util.RandomSource
+import net.minecraft.world.item.ItemStack
 import org.joml.Matrix3x2f
 import kotlin.math.roundToInt
 
@@ -205,14 +208,25 @@ internal object Renderer: DslRootRenderer<GuiGraphics> {
 
     context(renderParam: GuiGraphics, ctx: DslScaleContext)
     override fun renderItem(rect: Rect, item: String, count:Int, damage:Double?, enchanted: Boolean) {
-        val item = BuiltInRegistries.ITEM.getOptional(Identifier.tryParse(item))
-        if(!item.isPresent) renderImage(ImageHolder(ImageSource.Resource("missing"), 16.px, 16.px),rect,Rect(0.px,0.px,16.px,16.px),Color.WHITE)
-        else stack {
-            val itemStack = try {
-                item.get().defaultInstance
-            } catch (_: Exception) { return }
-            itemStack.count = count
-            if(damage != null) itemStack.damageValue = (damage * itemStack.maxDamage).roundToInt()
+        val id = Identifier.tryParse(item)
+        val holder = id?.let { BuiltInRegistries.ITEM.get(it).orElse(null) }
+        if (id == null || holder == null) {
+            renderImage(ImageHolder(ImageSource.Resource("missing"), 16.px, 16.px), rect, Rect(0.px, 0.px, 16.px, 16.px), Color.WHITE)
+            return
+        }
+        stack {
+            val itemStack = if (holder.areComponentsBound()) {
+                holder.value().defaultInstance.also {
+                    it.count = count
+                    if (damage != null) it.damageValue = (damage * it.maxDamage).roundToInt()
+                }
+            } else {
+                // Before registry sync the default stack would read unbound components.
+                // Supply the conventional model on this stack only; no durability is known yet.
+                ItemStack(holder, count, PatchedDataComponentMap(DataComponentMap.EMPTY)).also {
+                    it.set(DataComponents.ITEM_MODEL, id)
+                }
+            }
             if(enchanted) itemStack.set(DataComponents.ENCHANTMENT_GLINT_OVERRIDE, true)
 
             val rect = rect.toFloat().ifEmpty { return@stack }
