@@ -17,12 +17,14 @@ import net.minecraft.client.Screenshot
 import net.minecraft.client.renderer.texture.DynamicTexture
 import net.minecraft.client.resources.sounds.SimpleSoundInstance
 import net.minecraft.locale.Language
+import net.minecraft.network.chat.contents.TranslatableContents
 import net.minecraft.resources.ResourceLocation
 import net.minecraft.sounds.SoundEvents
 import net.neoforged.neoforge.client.event.ScreenshotEvent
 import net.neoforged.neoforge.common.NeoForge
 import java.io.File
 import java.io.IOException
+import java.util.function.Consumer
 import javax.imageio.ImageIO
 
 internal object Utils: DslPlatformUtils, DslRootUtils {
@@ -44,21 +46,28 @@ internal object Utils: DslPlatformUtils, DslRootUtils {
     /** Drawing happens on the game's render thread, and that thread is this root's session thread. */
     override val isOnSessionThread get() = Minecraft.getInstance().isSameThread()
 
-    override suspend fun capture(fileName: String): File? = suspendCancellableCoroutine<File?> { continuation ->
+    override suspend fun capture(fileName: String): File? = suspendCancellableCoroutine { continuation ->
         val minecraft = Minecraft.getInstance()
         minecraft.execute {
-            // The game fires ScreenshotEvent while the pixels are still in memory, so the file the
-            // screenshot is going to land in is known before `grab` returns; waiting for the event
-            // is what tells us that name instead of guessing where the image went. `resumeWith` is
-            // used rather than a `resume` overload because this coroutines version deprecated the
-            // plain one in favour of a form that also takes a close handler.
-            NeoForge.EVENT_BUS.addListener(ScreenshotEvent::class.java) { event ->
-                continuation.resumeWith(Result.success(event.screenshotFile))
-            }
+            if (!continuation.isActive) return@execute
+            // grab posts the event synchronously on the render thread; its completion callback
+            // runs after the write. Observe just this request, including changes to its target.
+            var screenshot: ScreenshotEvent? = null
+            val listener = Consumer<ScreenshotEvent> { screenshot = it }
             try {
-                Screenshot.grab(minecraft.gameDirectory,fileName,minecraft.mainRenderTarget) { _ -> }
-            } catch (e: Throwable) {
-                continuation.resumeWith(Result.failure(e))
+                NeoForge.EVENT_BUS.addListener(ScreenshotEvent::class.java, listener)
+                try {
+                    Screenshot.grab(minecraft.gameDirectory, fileName, minecraft.mainRenderTarget) { message ->
+                        val failed = (message.contents as? TranslatableContents)?.key == "screenshot.failure"
+                        val file = screenshot?.takeUnless { it.isCanceled || failed }?.screenshotFile
+                        continuation.resumeWith(Result.success(file))
+                    }
+                } finally {
+                    NeoForge.EVENT_BUS.unregister(listener)
+                }
+            } catch (failure: Exception) {
+                if (!continuation.isActive) throw failure
+                continuation.resumeWith(Result.failure(failure))
             }
         }
     }
