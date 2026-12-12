@@ -2,8 +2,8 @@ package io.github.u2894638479.kotlinmcuibackend.mixin;
 
 import com.mojang.blaze3d.platform.Window;
 import io.github.u2894638479.kotlinmcuibackend.Input;
-import io.github.u2894638479.kotlinmcuibackend.Platform;
 import io.github.u2894638479.kotlinmcuibackend.Root;
+import io.github.u2894638479.kotlinmcuibackend.Utils;
 import io.github.u2894638479.kotlinmcui.backend.DslPreview;
 import io.github.u2894638479.kotlinmcui.backend.DslRuntime;
 import net.minecraft.client.Minecraft;
@@ -23,17 +23,11 @@ public class MinecraftMixin {
 
     @Inject(method = "<init>", at = @At("RETURN"))
     void kotlinmcuibackend$registerEventCallbacks(GameConfig gameConfig, CallbackInfo ci) {
-        Input.INSTANCE.register(window.getWindow());
-        // The window exists and the client is constructed, which is the point the framework waits
-        // for, so publish the platform. The lambda is lazy on purpose - forcing Platform here would
-        // initialize it too early.
-        DslRuntime.INSTANCE.start(() -> Platform.INSTANCE);
-        // The root belongs to the backend that built it, so it is built whatever published the
-        // platform.
-        Root.INSTANCE.create();
-        DslPreview.INSTANCE.start(Root.INSTANCE.get());
-        // This loader branch has no yield concept, and never had one: the declared policy here is
-        // to drive the game's own HUD whenever this backend is installed.
+        if (DslRuntime.INSTANCE.start(() -> Utils.INSTANCE)) DslRuntime.INSTANCE.launch();
+        // Forge always drives its own HUD and input, even if another host published process utils.
+        Root.create();
         Root.setDriving(true);
+        DslPreview.INSTANCE.start(Root.get());
+        Input.INSTANCE.register(window.getWindow());
     }
 }
