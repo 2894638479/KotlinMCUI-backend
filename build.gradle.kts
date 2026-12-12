@@ -196,14 +196,14 @@ publishing {
             name.set(mod_name)
             description.set(mod_description)
             url.set(mod_github)
-            // The sibling file dependency is for local compilation. Consumers resolve Core by its
-            // published coordinate even when this build used the sibling.
+            // Consumers declare Core directly. A transitive compile dependency makes Loom remap
+            // another copy alongside the plain Core jar. Fabric still requires the exact version.
             withXml {
                 val dependency = asNode().appendNode("dependencies").appendNode("dependency")
                 dependency.appendNode("groupId", githubMavenGroup)
                 dependency.appendNode("artifactId", coreArtifact)
                 dependency.appendNode("version", coreMavenVersion)
-                dependency.appendNode("scope", "compile")
+                dependency.appendNode("scope", "provided")
             }
         }
     }
