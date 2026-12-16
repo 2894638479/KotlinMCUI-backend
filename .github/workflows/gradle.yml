@@ -1,40 +1,55 @@
-name: Manual Gradle Task
-
-on:
-  workflow_dispatch:
-    inputs:
-      task_name:
-        description: 'Gradle task name'
-        required: true
-        default: 'build'
-      branch:
-        description: 'branch'
-        required: false
-        default: ''
-      java_version:
-        description: 'java version'
-        required: true
-        default: '21'
-      java_distribution:
-        description: 'java distribution'
-        required: true
-        default: 'microsoft'
-
+name: Complete Forge 1.20.1 alpha.35.1 on Modrinth only
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency:
+  group: modrinth-forge-kff-1201-alpha-35-1
+  cancel-in-progress: false
 jobs:
-  manual-run:
-    runs-on: ubuntu-latest
+  upload:
+    if: github.repository == '2894638479/KotlinMCUI-backend' && github.ref == 'refs/heads/release/alpha.35.1-forge-kff-1.20.1-modrinth-only'
+    runs-on: ubuntu-24.04
+    env:
+      tag: v1.0.0-alpha.35.1-forge-kff-1.20.1
+      number: 1.0.0-alpha.35.1+fg+kff+1.20.1
+      stem: KotlinMCUI-backend-1.0.0-alpha.35.1+forge+kff+1.20.1
     steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.inputs.branch || github.ref_name }}
-      - name: validate gradle wrapper
-        uses: gradle/actions/wrapper-validation@v4
-      - name: Set up JDK
-        uses: actions/setup-java@v4
-        with:
-          java-version: ${{ github.event.inputs.java_version }}
-          distribution: ${{ github.event.inputs.java_distribution }}
-      - name: make gradle wrapper executable
-        run: chmod +x ./gradlew
-      - name: Execute Gradle Task
-        run: ./gradlew ${{ github.event.inputs.task_name }}
+      - name: Fetch only the two immutable assets of the original release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          repo="repos/$GITHUB_REPOSITORY"
+          gh api "$repo/releases/tags/$tag" > release.json
+          jq -e --arg t "$tag" '.tag_name == $t and .prerelease and (.draft | not) and (.body | length > 0)' release.json
+          gh api -H 'Accept: application/octet-stream' "$repo/releases/assets/891410350" > "$stem.jar"
+          gh api -H 'Accept: application/octet-stream' "$repo/releases/assets/891410264" > "$stem-sources.jar"
+          echo "3a6eb139371df1e4e96731bfb38d9a807647b23a4ca0c86b6c30eb64ef34bf4a  $stem.jar" | sha256sum -c -
+          echo "16124a1d3d882d413ded8f7804d0245ccc7b86a663226e1938d07ae57f27aa29  $stem-sources.jar" | sha256sum -c -
+          jq --arg v "$number" '{
+            name:"forge+kff-1.20.1-1.0.0-alpha.35.1",version_number:$v, changelog:.body,
+            project_id:"FjVgWB2Y", version_type:"alpha", featured:false,
+            game_versions:["1.20.1"], loaders:["forge"],
+            dependencies:[{project_id:"q8Q5ZFT7",dependency_type:"required"},{project_id:"ordsPcFz",dependency_type:"required"}],
+            file_parts:["primary","sources"], primary_file:"primary"
+          }' release.json > metadata.json
+      - name: Publish missing Modrinth version once
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+        run: |
+          set -euo pipefail
+          test -n "$MODRINTH_TOKEN"
+          api=https://api.modrinth.com/v2
+          auth="Authorization: $MODRINTH_TOKEN"
+          ua="2894638479/KotlinMCUI-backend/alpha.35.1 (github.com/2894638479/KotlinMCUI-backend)"
+          curl --fail-with-body -sS -A "$ua" -H "$auth" "$api/project/FjVgWB2Y/version" -o existing.json
+          sha=$(sha512sum "$stem.jar" | cut -d' ' -f1)
+          jq -e --arg v "$number" --arg sha "$sha" 'type == "array" and all(.[]; .version_number != $v and all(.files[]; .hashes.sha512 != $sha))' existing.json
+          curl --fail-with-body -sS -A "$ua" -H "$auth" "$api/version" \
+            -F 'data=<metadata.json;type=application/json' \
+            -F "primary=@$stem.jar;type=application/java-archive" \
+            -F "sources=@$stem-sources.jar;type=application/java-archive" -o result.json || {
+              jq '{error,description}' result.json; exit 1;
+            }
+          jq -e --arg v "$number" --arg sha "$sha" '.project_id == "FjVgWB2Y" and .version_number == $v and any(.files[]; .primary and .hashes.sha512 == $sha)' result.json
+          jq '{id,version_number,status}' result.json
