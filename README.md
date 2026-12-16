@@ -8,6 +8,23 @@
 
 客户端安装三件：`build/libs` 下经 `reobfJar` 处理的 `+forge+kff+1.20.1.jar`（非源码包）、同代 Core 和 Kotlin for Forge **4.12.0**（4.x）。Core 的运行时范围为 `[1.0.0-alpha.35.1,1.0.0-alpha.36)`，Core 与后端的修订号不必相同。KFF 既是语言加载器，也提供 Kotlin、反射、协程和序列化；4.11.0 缺少 Core 预览协程调用的 `SpillingKt.nullOutSpilledVariable`，不能作为本分支的运行基线。
 
+## 在 ForgeGradle 工程中使用
+
+在已配置 Kotlin for Forge 4.12.0 的开发工程中加入 JitPack 仓库，并显式依赖 Core 和后端。后端发布的是 SRG 包，用 `fg.deobf` 在开发环境中转换映射；普通 Core 包不需要转换。后端 POM 对 Core 使用 `provided`，不会再传递引入一份 Core。
+
+```kotlin
+repositories {
+    maven("https://jitpack.io")
+}
+
+dependencies {
+    implementation("com.github.2894638479:KotlinMCUI:v1.0.0-alpha.35.1")
+    runtimeOnly(fg.deobf("com.github.2894638479:KotlinMCUI-backend:v1.0.0-alpha.35.1-forge-kff-1.20.1"))
+}
+```
+
+分支推送和 PR 只构建并验证本地 Maven 发布。只有推送与本分支构建版本一致的 tag（当前为 `v1.0.0-alpha.35.1-forge-kff-1.20.1`）且 `CHANGELOG.md` 有对应发行说明，才会在验证成功后发布到 GitHub、Modrinth 和 CurseForge。
+
 ## 宿主约定
 
 - `@Mod` 构造时安装元数据，注册 Forge 模组列表的配置页。客户端构造完毕时尝试发布 `Utils`，只有成功者调用 `launch()`。沿用 Forge 的策略：不论进程工具由谁发布，本后端都创建并驱动自己的 Root、HUD、预览与输入。
