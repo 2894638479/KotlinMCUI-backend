@@ -1,14 +1,21 @@
-name: build
-on: [pull_request, push, workflow_dispatch]
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: ['**']
+  workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     permissions:
-      contents: write
+      contents: read
     steps:
       - name: checkout repository
         uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: validate gradle wrapper
         uses: gradle/actions/wrapper-validation@v6
       - name: setup jdk
@@ -18,17 +25,10 @@ jobs:
           distribution: 'microsoft'
       - name: make gradle wrapper executable
         run: chmod +x ./gradlew
-      - name: build
-        run: ./gradlew build
+      - name: build and verify Maven publication
+        run: ./gradlew build publishToMavenLocal
       - name: capture build artifacts
         uses: actions/upload-artifact@v7
         with:
-          name: Artifacts
+          name: artifacts
           path: build/libs/
-      - name: publish
-        if: github.event_name == 'push'
-        env:
-          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
-          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: ./gradlew publishMods

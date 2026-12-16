@@ -6,6 +6,12 @@
 
 Core 是独立模组。本地有同级 `../kotlinmcui` 时，先在 Core 构建该编译基线的 `jar` 和 `sourcesJar`。没有同级目录时，Gradle 从 JitPack 解析 `com.github.2894638479:KotlinMCUI:v<编译基线版本>`。
 
+## 发布与消费
+
+推送分支只做 CI 验证。新建本目标的发行 tag 时，Gradle 核对完整的 `refs/tags/<版本标签>` 和 `CHANGELOG.md` 中同名的二级标题及正文，构建并验证本地 Maven 发布后才上传 GitHub、Modrinth 和 CurseForge。
+
+JitPack 使用 tag 作为 Maven 版本，例如 `com.github.2894638479:KotlinMCUI-backend:v1.0.0-alpha.35.1-neo-kff-1.21.1`。NeoForge 1.21.1 直接使用 `jar`，不做 Fabric 式重映射。后端 POM 将 Core 标为 `provided`，消费项目须显式声明同代 Core 和适用的 KFF；运行时仍须同时安装三个模组。
+
 ## 客户端归属
 
 - 只有客户端的模组构造路径安装 `Metadata`、发现入口并注册 `IConfigScreenFactory`。两个 Mixin 都只在客户端应用。Minecraft 构造完成后发布 `Utils`，发布成功才执行 `DslRuntime.launch()`。此时尚未建根，不能在启动回调中使用游戏页面工厂。

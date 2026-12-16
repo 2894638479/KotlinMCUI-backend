@@ -1,10 +1,11 @@
+import me.modmuss50.mpp.PublishModTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
-import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
 
 plugins {
     id("net.neoforged.moddev")
     kotlin("jvm")
     id("me.modmuss50.mod-publish-plugin") version "2.2.1"
+    `maven-publish`
 }
 
 // Read through `providers` rather than `by project`, which captures the project into the delegate
@@ -42,6 +43,9 @@ val loader_suffix = gradleProperty("loader_suffix")
 val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
 val kff_version = gradleProperty("kff_version")
+val githubMavenGroup = "com.github.2894638479"
+val coreArtifact = "KotlinMCUI"
+val coreMavenVersion = "v$kotlinmcui_version"
 
 base.archivesName = archives_base_name
 
@@ -105,7 +109,7 @@ dependencies {
         implementation(files(jarFile.path))
         compileOnly(files(sourceFile.path))
     } else {
-        implementation("com.github.2894638479:KotlinMCUI:v$kotlinmcui_version")
+        implementation("$githubMavenGroup:$coreArtifact:$coreMavenVersion")
     }
 }
 
@@ -165,21 +169,55 @@ tasks.processResources {
     filesMatching("pack.mcmeta") { expand(map) }
 }
 
-val tag = "v$version".replace('+','-')
+val versionTag = "v$version".replace('+','-')
 
-val shouldPublish by lazy {
-    providers.exec {
-        commandLine("git", "ls-remote", "--tags", "origin", "refs/tags/$tag")
-    }.standardOutput.asText.get().isBlank()
+publishing {
+    publications.create<MavenPublication>("mavenJava") {
+        groupId = githubMavenGroup
+        artifactId = archives_base_name
+        version = versionTag
+        artifact(tasks.jar)
+        artifact(sourcesJar)
+        pom {
+            name.set(mod_name)
+            description.set(mod_description)
+            url.set(mod_github)
+            // Consumers choose their same-SPI Core explicitly. NeoForge requires it at runtime.
+            withXml {
+                val dependency = asNode().appendNode("dependencies").appendNode("dependency")
+                dependency.appendNode("groupId", githubMavenGroup)
+                dependency.appendNode("artifactId", coreArtifact)
+                dependency.appendNode("version", coreMavenVersion)
+                dependency.appendNode("scope", "provided")
+            }
+        }
+    }
 }
-tasks.configureEach {
-    if(group == "publishing") enabled = shouldPublish
+
+val changelogText = file("CHANGELOG.md").readLines()
+    .dropWhile { it != "## $versionTag" }.drop(1)
+    .takeWhile { !it.startsWith("## ") }.joinToString("\n").trim()
+
+val assertReleaseTag = tasks.register("assertReleaseTag") {
+    group = "publishing"
+    description = "Require the exact tag and release notes for this target."
+    doLast {
+        val ref = providers.environmentVariable("GITHUB_REF").orNull
+        check(ref == "refs/tags/$versionTag") {
+            "expected refs/tags/$versionTag to publish this build, got ${ref ?: "no ref"}"
+        }
+        check(changelogText.isNotBlank()) { "missing release notes for $versionTag" }
+    }
+}
+
+tasks.withType<PublishModTask>().configureEach {
+    dependsOn(assertReleaseTag)
 }
 
 publishMods {
     file = tasks.named<Jar>("jar").flatMap { it.archiveFile }
     additionalFiles.from(sourcesJar.archiveFile)
-    changelog = "no changelog."
+    changelog = changelogText
     type = when {
         mod_version.contains("SNAPSHOT",true) -> ALPHA
         mod_version.contains("alpha",true) -> ALPHA
@@ -192,27 +230,21 @@ publishMods {
     modrinth {
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
-        requires("kotlin-for-forge","kotlinmcui")
-        minecraftVersionRange {
-            start = minecraft_version
-            end = minecraft_version
-        }
+        requires("kotlin-for-forge", "kotlinmcui")
+        minecraftVersions.add(minecraft_version)
     }
     curseforge {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
-        requires("kotlin-for-forge","kotlinmcui")
+        requires("kotlin-for-forge", "kotlinmcui")
         client = true
         server = false
-        minecraftVersionRange {
-            start = minecraft_version
-            end = minecraft_version
-        }
+        minecraftVersions.add(minecraft_version)
     }
     github {
         accessToken = providers.environmentVariable("GITHUB_TOKEN")
         repository = "2894638479/KotlinMCUI-backend"
-        commitish = branch
-        tagName = tag
+        commitish = providers.environmentVariable("GITHUB_SHA").orNull ?: branch
+        tagName = versionTag
     }
 }
