@@ -1,6 +1,8 @@
 # Fabric 26.2 开发说明
 
-当前后端候选为 `1.0.0-alpha.35.1`（SPI 35，修订 1）。编译固定使用该代首版 Core `1.0.0-alpha.35.1`，不随后端修订号变动。运行时接受同代 Core：`>=1.0.0-alpha.35.1 <1.0.0-alpha.36`。
+后端 `1.0.0-alpha.35.1`（SPI 35，修订 1）编译固定使用该代首版 Core `1.0.0-alpha.35.1`，不随后端修订号变动。运行时接受同代 Core：`>=1.0.0-alpha.35.1 <1.0.0-alpha.36`。
+
+推送分支只验证构建和本地 Maven 发布。推送与版本、目标一致的标签（本版为 `v1.0.0-alpha.35.1-fabric-26.2`）并通过发行说明和构建检查后，才向三站发布。JitPack 使用同一标签构建 `com.github.2894638479:KotlinMCUI-backend:v1.0.0-alpha.35.1-fabric-26.2`，无需重映射。后端 POM 将 Core 标为 `provided`；消费项目须直接声明 Core，不能依赖后端传递引入它。
 
 使用 JDK 25、Fabric Loader ≥ 0.19.5、Fabric Language Kotlin ≥ 1.14.1+kotlin.2.4.20 和 Fabric API（开发环境用 0.154.2+26.2）。语言文件和贴图依赖 API 的资源加载器。Mod Menu 20.0.3 可选，配置入口单独加载。
 

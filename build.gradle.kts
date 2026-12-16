@@ -1,9 +1,11 @@
+import me.modmuss50.mpp.PublishModTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("net.fabricmc.fabric-loom")
     kotlin("jvm")
     id("me.modmuss50.mod-publish-plugin") version "2.2.1"
+    `maven-publish`
 }
 
 /** Reads a value from `gradle.properties`, failing the build when it is missing. */
@@ -41,6 +43,9 @@ val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
 val fabric_kotlin_version = gradleProperty("fabric_kotlin_version")
 val mod_menu_version = gradleProperty("mod_menu_version")
+val githubMavenGroup = "com.github.2894638479"
+val coreArtifact = "KotlinMCUI"
+val coreMavenVersion = "v$kotlinmcui_version"
 
 base.archivesName = archives_base_name
 
@@ -96,7 +101,7 @@ dependencies {
         compileOnly(files(sourceFile.path))
     } else {
         logger.lifecycle("KotlinMCUI: local jars missing, falling back to JitPack v$kotlinmcui_version")
-        implementation("com.github.2894638479:KotlinMCUI:v$kotlinmcui_version")
+        implementation("$githubMavenGroup:$coreArtifact:$coreMavenVersion")
     }
 }
 
@@ -152,21 +157,55 @@ tasks.processResources {
     filesMatching("fabric.mod.json") { expand(map) }
 }
 
-val tag = "v$version".replace('+','-')
+val versionTag = "v$version".replace('+','-')
 
-val shouldPublish by lazy {
-    providers.exec {
-        commandLine("git", "ls-remote", "--tags", "origin", "refs/tags/$tag")
-    }.standardOutput.asText.get().isBlank()
+publishing {
+    publications.create<MavenPublication>("mavenJava") {
+        groupId = githubMavenGroup
+        artifactId = archives_base_name
+        version = versionTag
+        // Minecraft 26.2 uses the same unmapped jars as the release channels.
+        artifact(tasks.jar)
+        artifact(sourcesJar)
+        pom {
+            name.set(mod_name)
+            description.set(mod_description)
+            url.set(mod_github)
+            // Consumers declare Core directly; Fabric enforces the same-SPI runtime dependency.
+            withXml {
+                val dependency = asNode().appendNode("dependencies").appendNode("dependency")
+                dependency.appendNode("groupId", githubMavenGroup)
+                dependency.appendNode("artifactId", coreArtifact)
+                dependency.appendNode("version", coreMavenVersion)
+                dependency.appendNode("scope", "provided")
+            }
+        }
+    }
 }
-tasks.configureEach {
-    if(group == "publishing") enabled = shouldPublish
+
+val changelogText = file("CHANGELOG.md").readText().replace("\r\n", "\n")
+    .substringAfter("## $versionTag\n", "").substringBefore("\n## ").trim()
+
+val assertReleaseTag = tasks.register("assertReleaseTag") {
+    group = "publishing"
+    description = "Fails unless the tag being built is the version this branch builds."
+    doLast {
+        val ref = providers.environmentVariable("GITHUB_REF").orNull
+        check(ref == "refs/tags/$versionTag") {
+            "expected refs/tags/$versionTag to publish this build, got ${ref ?: "no ref"}"
+        }
+        check(changelogText.isNotBlank()) { "missing release notes for $versionTag" }
+    }
+}
+
+tasks.withType<PublishModTask>().configureEach {
+    dependsOn(assertReleaseTag)
 }
 
 publishMods {
     file = tasks.jar.get().archiveFile
     additionalFiles.from(sourcesJar.archiveFile)
-    changelog = "no changelog."
+    changelog = changelogText
     type = when {
         mod_version.contains("SNAPSHOT",true) -> ALPHA
         mod_version.contains("alpha",true) -> ALPHA
@@ -201,7 +240,7 @@ publishMods {
     github {
         accessToken = providers.environmentVariable("GITHUB_TOKEN")
         repository = "2894638479/KotlinMCUI-backend"
-        commitish = branch
-        tagName = tag
+        commitish = providers.environmentVariable("GITHUB_SHA").orNull ?: branch
+        tagName = versionTag
     }
 }
