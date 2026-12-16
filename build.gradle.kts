@@ -14,7 +14,10 @@ fun gradleProperty(name: String) = providers.gradleProperty(name).get()
 val maven_group = gradleProperty("maven_group")
 val archives_base_name = gradleProperty("archives_base_name")
 val license = gradleProperty("license")
-val mod_version = gradleProperty("mod_version")
+val spi = gradleProperty("spi_version").toInt().also { require(it in 1 until Int.MAX_VALUE) }
+val revision = gradleProperty("revision").toInt().also { require(it > 0) }
+val versionLine = "1.0.0-alpha"
+val mod_version = "$versionLine.$spi.$revision"
 val mod_id = gradleProperty("mod_id")
 val mod_name = gradleProperty("mod_name")
 val mod_description = gradleProperty("mod_description")
@@ -29,8 +32,8 @@ val icon = gradleProperty("icon")
 val kotlin_version = gradleProperty("kotlin_version")
 val java_version = gradleProperty("java_version")
 val toolkit_version = gradleProperty("toolkit_version")
-val kotlinmcui_version = gradleProperty("kotlinmcui_version")
-val kotlinmcui_version_range = gradleProperty("kotlinmcui_version_range")
+val kotlinmcui_version = "$versionLine.$spi.1"
+val kotlinmcui_version_range = ">=$kotlinmcui_version <$versionLine.${spi + 1}"
 val minecraft_version = gradleProperty("minecraft_version")
 val minecraft_version_range = gradleProperty("minecraft_version_range")
 val loader = gradleProperty("loader")
@@ -197,7 +200,7 @@ publishing {
             description.set(mod_description)
             url.set(mod_github)
             // Consumers declare Core directly. A transitive compile dependency makes Loom remap
-            // another copy alongside the plain Core jar. Fabric still requires the exact version.
+            // another copy alongside the plain Core jar. Fabric requires a Core of the same SPI.
             withXml {
                 val dependency = asNode().appendNode("dependencies").appendNode("dependency")
                 dependency.appendNode("groupId", githubMavenGroup)

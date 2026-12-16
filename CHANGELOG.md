@@ -2,6 +2,12 @@
 
 发版时，`publishMods` 使用与发行 tag 同名的二级标题下的正文。
 
+## v1.0.0-alpha.35.1-fabric-1.20.1
+
+适用于 Minecraft 1.20.1 Fabric。使用 SPI 35，需 KotlinMCUI Core `1.0.0-alpha.35.1` 或同代更高修订版。由旧版本升级时请同时更新 Core 与后端。
+
+For Minecraft 1.20.1 Fabric. Requires Core `1.0.0-alpha.35.1` or a later revision of Alpha SPI 35. Upgrade both jars when migrating from the previous numbering scheme.
+
 ## v1.0.0-alpha.21-fabric-1.20.1
 
 适用于 Minecraft 1.20.1 Fabric，需 Fabric Loader 0.19.5 或更高版本、Java 17 或更高版本，以及 KotlinMCUI Core `1.0.0-alpha.34`。
