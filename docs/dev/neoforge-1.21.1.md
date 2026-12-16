@@ -1,6 +1,10 @@
 # NeoForge 1.21.1 + Kotlin for Forge
 
-本分支用 Java 21、NeoForge 21.1.219、KFF 5.12.0 构建。Core 是独立模组；本地有同级 `../kotlinmcui` 时，先在 Core 构建同版本的 `jar` 和 `sourcesJar`。没有同级目录时，Gradle 从 JitPack 解析 `com.github.2894638479:KotlinMCUI:v<kotlinmcui_version>`。更新 Core 时同步核对 `neoforge.mods.toml` 展开后的 Maven 闭区间，单版本要求写作 `[版本]`。KFF 的语言加载器版本和模组依赖范围分开声明。
+本分支用 Java 21、NeoForge 21.1.219、KFF 5.12.0 构建。KFF 的语言加载器版本和模组依赖范围分开声明。
+
+`gradle.properties` 中的 `spi_version` 和 `revision` 决定后端版本 `1.0.0-alpha.<SPI 代号>.<修订号>`。后端编译始终使用同代 Core 的第 1 版，不随后端修订号变化。运行时，`neoforge.mods.toml` 要求 Core 不低于编译基线且低于下一代，例如 SPI 35 对应 `[1.0.0-alpha.35.1,1.0.0-alpha.36)`。
+
+Core 是独立模组。本地有同级 `../kotlinmcui` 时，先在 Core 构建该编译基线的 `jar` 和 `sourcesJar`。没有同级目录时，Gradle 从 JitPack 解析 `com.github.2894638479:KotlinMCUI:v<编译基线版本>`。
 
 ## 客户端归属
 
