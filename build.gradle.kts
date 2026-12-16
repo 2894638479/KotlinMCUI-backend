@@ -231,6 +231,9 @@ publishMods {
 // ("No refMap loaded"). The processor is wired here explicitly and the file is packaged, because the
 // mixin plugin's own wiring did not produce it in this Kotlin + Java project.
 tasks.named<JavaCompile>("compileJava") {
+    // MixinGradle deletes the refmap and SRG mappings before compilation. On a classpath-only
+    // change incremental javac may skip both mixins, leaving neither file for reobfJar.
+    options.isIncremental = false
     options.compilerArgs.addAll(listOf(
         "-AoutRefMapFile=${layout.buildDirectory.get().asFile}/kotlinmcuibackend.refmap.json",
         "-AdefaultObfuscationEnv=searge",
