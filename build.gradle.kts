@@ -24,14 +24,14 @@ publishMods {
         val headless = suffix.startsWith("headless+")
         val jar = layout.projectDirectory.file("build/bundles/KotlinMCUI-bundle-$release+$suffix.jar")
         val id = suffix.replace("+", "_").replace(".", "_")
-        val side = if (headless) "Headless server" else "Client"
+        val side = if (headless) "Headless" else "Client"
         val title = "$side · Core + Forge 1.20.1 · KLF · $release"
         val notes = """
             $title
 
             Includes KotlinMCUI Core and the backend. Install this **instead of** both standalone jars.
             已含 Core 和后端。用本文件替换两个分包，不要重复安装。
-            ${if (headless) "Dedicated server only. No GUI. 仅用于无界面专服。" else "Game client only. 仅用于游戏客户端。"}
+            ${if (headless) "No in-game UI. Install independently on a client or dedicated server. 无游戏内界面，可按需单独装在客户端或专服。" else "Game client only. 仅用于游戏客户端。"}
             Requires / 必装: KotlinLangForge (KLF, Forge 2.0 line) + Preloading Tricks.
             Tested / 实测: Forge 47.4.6, KLF 2.15.0-k2.4.20-2.0+forge, Preloading Tricks 4.0.1.
             Kotlin for Forge (KFF) is not required. 不需要 KFF；其他模组需要时请保留。
@@ -46,9 +46,9 @@ publishMods {
             changelog = notes
             modLoaders.add("forge")
             minecraftVersions.add("1.20.1")
-            environment = if (headless) DEDICATED_SERVER_ONLY else CLIENT_ONLY
+            environment = if (headless) CLIENT_OR_SERVER else CLIENT_ONLY
             embeds("kotlinmcui")
-            requires("kotlin-lang-forge", "preloading-tricks")
+            requires("kotlin-lang-forge")
         }
         curseforge("curseforge_$id") {
             accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
@@ -59,10 +59,10 @@ publishMods {
             changelog = notes
             modLoaders.add("forge")
             minecraftVersions.add("1.20.1")
-            client = !headless
+            client = true
             server = headless
             embeds("kotlinmcui")
-            requires("kotlinlangforge", "preloading-tricks")
+            requires("kotlinlangforge")
         }
     }
 }
