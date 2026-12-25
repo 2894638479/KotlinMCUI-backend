@@ -31,7 +31,7 @@ publishMods {
         val fabric = loaderName == "fabric"
         val jar = layout.projectDirectory.file("build/bundles/KotlinMCUI-bundle-$release+$suffix.jar")
         val id = suffix.replace("+", "_").replace(".", "_")
-        val side = if (headless) "Headless server" else "Client"
+        val side = if (headless) "Headless" else "Client"
         val loaderTitle = when (loaderName) {
             "fabric" -> "Fabric"
             "forge" -> "Forge"
@@ -55,7 +55,7 @@ publishMods {
 
             Includes KotlinMCUI Core and the backend. Install this **instead of** both standalone jars.
             已含 Core 和后端。用本文件替换两个分包，不要重复安装。
-            ${if (headless) "Dedicated server only. No GUI. 仅用于无界面专服。" else "Game client only. 仅用于游戏客户端。"}
+            ${if (headless) "No in-game UI. Install independently on a client or dedicated server. 无游戏内界面，可按需单独装在客户端或专服。" else "Game client only. 仅用于游戏客户端。"}
             External dependencies / 外部前置: ${dependencies.joinToString().ifEmpty { "none / 无" }}.
             $provider
         """.trimIndent()
@@ -69,7 +69,7 @@ publishMods {
             changelog = notes
             modLoaders.add(loaderName)
             minecraftVersions.addAll(games)
-            environment = if (headless) DEDICATED_SERVER_ONLY else CLIENT_ONLY
+            environment = if (headless) CLIENT_OR_SERVER else CLIENT_ONLY
             embeds("kotlinmcui")
             if (dependencies.isNotEmpty()) requires(*dependencies)
             if (fabric && !headless) optional("modmenu")
@@ -83,7 +83,7 @@ publishMods {
             changelog = notes
             modLoaders.add(loaderName)
             minecraftVersions.addAll(games)
-            client = !headless
+            client = true
             server = headless
             embeds("kotlinmcui")
             if (dependencies.isNotEmpty()) requires(*dependencies)
