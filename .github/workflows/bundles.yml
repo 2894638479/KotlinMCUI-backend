@@ -1,0 +1,73 @@
+name: bundles
+
+on:
+  push:
+    branches: ['release/alpha.35.1-bundles']
+    tags: ['v1.0.0-alpha.35.1-bundles']
+
+concurrency:
+  group: ${{ startsWith(github.ref, 'refs/tags/') && 'release' || github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: microsoft
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.8.0'
+      - name: Rebuild from pinned release jars and verify tested hashes
+        run: |
+          python3 bundle.py --verify
+          gradle publishMods
+      - uses: actions/upload-artifact@v7
+        with:
+          name: bundles
+          path: build/bundles/
+          if-no-files-found: error
+
+  release:
+    needs: build
+    if: github.ref == 'refs/tags/v1.0.0-alpha.35.1-bundles'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: bundles
+          path: build/bundles
+      - uses: actions/setup-java@v6
+        with:
+          java-version: '21'
+          distribution: microsoft
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '9.8.0'
+      - name: Publish tested bundles to GitHub
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          (cd build/bundles && sha256sum -c ../../SHA256SUMS)
+          grep -Fx "## $GITHUB_REF_NAME" CHANGELOG.md
+          gh release create "$GITHUB_REF_NAME" --verify-tag --prerelease \
+            --title "KotlinMCUI 1.0.0-alpha.35.1 · Core + backend" \
+            --notes-file CHANGELOG.md build/bundles/*.jar build/bundles/SHA256SUMS
+      - name: Publish to Modrinth and CurseForge
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+        run: gradle --max-workers=1 -Pupload=true publishMods
