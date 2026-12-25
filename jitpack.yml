@@ -1,2 +1,5 @@
 jdk:
   - openjdk21
+
+install:
+  - bash ./gradlew --no-daemon publishMavenJavaPublicationToMavenLocal

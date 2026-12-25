@@ -1,6 +1,16 @@
 # Changelog
 
-发布的正文从这里取：`publishMods` 的 `changelog` 读整个文件，所以**每次发版前在这里加一节**。
+发版时，`publishMods` 使用与发行 tag 同名的二级标题下的正文。
+
+## v1.0.0-alpha.35.1-headless-fabric
+
+Fabric 无界面后端，适用于专用服务端的 KotlinMCUI 入口。已核对 Minecraft 1.20.1 与 26.2。需要 Fabric Loader 0.19.5 或更高版本、Fabric Language Kotlin 1.14.1+kotlin.2.4.20 或更高版本，以及 Core `1.0.0-alpha.35.1` 或 SPI 35 后续修订版。由旧版本升级时请同时更新 Core 和后端。
+
+无游戏内界面。与客户端图形后端共用模组 ID，请只装其中一份。客户端配合独立 Window 后端时，平台发布交给 Window。
+
+Headless Fabric backend for dedicated server entry points, checked on Minecraft 1.20.1 and 26.2. Requires Fabric Loader 0.19.5+, Fabric Language Kotlin 1.14.1+kotlin.2.4.20+ and Core `1.0.0-alpha.35.1` or a later revision of Alpha SPI 35. Upgrade both jars together from previous versions.
+
+No in-game UI. Choose one backend per instance. The headless and graphical builds share a mod ID. On a client with the separate Window backend, Window owns platform startup.
 
 ## v1.0.0-alpha.18
 

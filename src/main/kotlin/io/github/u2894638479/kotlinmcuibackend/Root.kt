@@ -39,7 +39,7 @@ internal object Root {
  */
 internal object HeadlessScreenFactory : DslRootScreenFactory<Unit> {
     override fun create(title: String, dslFunction: DslFunction): DslScreenHolder<Unit> {
-        val dataStore = DslDataStore(Platform, Root.get(), title, {}, dslFunction)
+        val dataStore = DslDataStore(HeadlessUtils, Root.get(), title, {}, dslFunction)
         return object : DslScreenHolder<Unit> {
             override fun show() {}
             override val screen = Unit

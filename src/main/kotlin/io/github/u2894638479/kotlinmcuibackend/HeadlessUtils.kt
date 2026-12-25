@@ -39,9 +39,13 @@ internal object HeadlessUtils : DslPlatformUtils, DslRootUtils {
 
     override val isInWorld = false
 
-    override fun loadLocalImage(file: File) = ImageHolder.empty
+    override fun localImage(file: File) = ImageHolder.empty
 
-    override fun forceLoadLocalImage(file: File) = ImageHolder.empty
+    override fun remoteImage(url: String) = ImageHolder.empty
+
+    override fun reloadLocalImage(file: File) {}
+
+    override fun reloadRemoteImage(url: String) {}
 
     override fun playButtonSound() {}
 

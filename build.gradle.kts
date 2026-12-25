@@ -1,9 +1,11 @@
+import me.modmuss50.mpp.PublishModTask
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
     id("fabric-loom")
     kotlin("jvm")
     id("me.modmuss50.mod-publish-plugin") version "2.2.1"
+    `maven-publish`
 }
 
 /** Reads a value from `gradle.properties`, failing the build when it is missing. */
@@ -12,7 +14,10 @@ fun gradleProperty(name: String) = providers.gradleProperty(name).get()
 val maven_group = gradleProperty("maven_group")
 val archives_base_name = gradleProperty("archives_base_name")
 val license = gradleProperty("license")
-val mod_version = gradleProperty("mod_version")
+val spi = gradleProperty("spi_version").toInt().also { require(it in 1 until Int.MAX_VALUE) }
+val revision = gradleProperty("revision").toInt().also { require(it > 0) }
+val versionLine = "1.0.0-alpha"
+val mod_version = "$versionLine.$spi.$revision"
 val mod_id = gradleProperty("mod_id")
 val mod_name = gradleProperty("mod_name")
 val mod_description = gradleProperty("mod_description")
@@ -25,34 +30,30 @@ val mod_curseforge = gradleProperty("mod_curseforge")
 val icon = gradleProperty("icon")
 
 val kotlin_version = gradleProperty("kotlin_version")
-val coroutines_version = gradleProperty("coroutines_version")
-val serialization_version = gradleProperty("serialization_version")
 val slf4j_version = gradleProperty("slf4j_version")
 val java_version = gradleProperty("java_version")
 val toolkit_version = gradleProperty("toolkit_version")
-val kotlinmcui_version = gradleProperty("kotlinmcui_version")
-val kotlinmcui_version_range = gradleProperty("kotlinmcui_version_range")
+val kotlinmcui_version = "$versionLine.$spi.1"
+val kotlinmcui_version_range = ">=$kotlinmcui_version <$versionLine.${spi + 1}"
 val minecraft_version = gradleProperty("minecraft_version")
-val minecraft_version_range = gradleProperty("minecraft_version_range")
 val loader = gradleProperty("loader")
-val loader_suffix = gradleProperty("loader_suffix")
 val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
 val fabric_kotlin_version = gradleProperty("fabric_kotlin_version")
-val mod_menu_version = gradleProperty("mod_menu_version")
+val githubMavenGroup = "com.github.2894638479"
+val coreArtifact = "KotlinMCUI"
+val coreMavenVersion = "v$kotlinmcui_version"
 
 base.archivesName = archives_base_name
 
 group = maven_group
-// A headless jar carries no game version in its name on purpose: it runs on every one of them.
+// One headless jar for both verified server versions.
 version = listOf(mod_version, "headless", loader).joinToString(separator = "+")
-
-val branch = "headless-${loader}"
+val testedVersions = listOf(minecraft_version, "26.2")
 
 repositories {
     mavenCentral()
     maven("https://maven.fabricmc.net/")
-    maven("https://maven.terraformersmc.com/releases/")
     maven("https://jitpack.io")
 }
 
@@ -76,16 +77,13 @@ configurations.all {
 
 /** Only slf4j travels inside the jar; the Kotlin runtime comes from the language loader. See
  *  tasks.jar. */
-val bundledRuntime by configurations.creating
+val bundledRuntime = configurations.create("bundledRuntime")
 
 dependencies {
     minecraft("com.mojang:minecraft:$minecraft_version")
     mappings(loom.officialMojangMappings())
     modImplementation("net.fabricmc:fabric-loader:$loader_version")
-    // The Kotlin language loader brings the framework's whole runtime with it - Kotlin itself, the
-    // coroutines, serialization and slf4j - so this jar stays a few KB instead of carrying copies.
-    // One FLK covers every game version this backend targets: its own metadata declares 1.14
-    // through the newest release, which is exactly the range the jar is built to run on.
+    // FLK supplies Kotlin, coroutines and serialization.
     modImplementation("net.fabricmc:fabric-language-kotlin:$fabric_kotlin_version")
     // slf4j is the one runtime piece neither the loader nor the language loader brings, and the game
     // only started shipping it around 1.17: on 1.14 and 1.16 the framework's logger cannot even
@@ -124,7 +122,7 @@ dependencies {
         implementation(files(jarFile.path))
         compileOnly(files(sourceFile.path))
     } else {
-        implementation("com.github.2894638479:KotlinMCUI:v$kotlinmcui_version")
+        implementation("$githubMavenGroup:$coreArtifact:$coreMavenVersion")
     }
 }
 
@@ -178,44 +176,63 @@ tasks.processResources {
         "kotlinmcui_version" to kotlinmcui_version,
         "kotlinmcui_version_range" to kotlinmcui_version_range,
         "minecraft_version" to minecraft_version,
-        "minecraft_version_range" to minecraft_version_range,
         "loader" to loader,
         "loader_version" to loader_version,
         "loader_version_range" to loader_version_range,
         "fabric_kotlin_version" to fabric_kotlin_version,
-        "mod_menu_version" to mod_menu_version,
     )
     inputs.properties(map)
     filesMatching("fabric.mod.json") { expand(map) }
 }
 
-// The tag this build publishes under. A tag build takes it from the ref; a local build only needs a
-// name, because the release workflow is the only publisher now - nothing publishes from a branch push.
 val versionTag = "v$version".replace('+','-')
-val releaseTag = providers.environmentVariable("GITHUB_REF_NAME").orNull?.takeIf { it.isNotBlank() }
-    ?: versionTag
 
-tasks.register("assertReleaseTag") {
-    group = "publishing"
-    description = "Fails unless the tag being built is the version this branch builds."
-    doLast {
-        val ref = providers.environmentVariable("GITHUB_REF_NAME").orNull
-            ?: error("GITHUB_REF_NAME is not set: this task runs in the release workflow, on a tag")
-        // Against the version, not against releaseTag: releaseTag is read from this same variable, so
-        // comparing the two would only prove the variable equals itself.
-        check(ref == versionTag) {
-            "the tag '$ref' does not match '$versionTag', which is this branch's version"
+publishing {
+    publications.create<MavenPublication>("mavenJava") {
+        groupId = githubMavenGroup
+        artifactId = archives_base_name
+        version = versionTag
+        artifact(tasks.remapJar)
+        artifact(tasks.remapSourcesJar)
+        pom {
+            name.set(mod_name)
+            description.set(mod_description)
+            url.set(mod_github)
+            // Consumers declare Core directly so Loom does not remap it a second time.
+            withXml {
+                val dependency = asNode().appendNode("dependencies").appendNode("dependency")
+                dependency.appendNode("groupId", githubMavenGroup)
+                dependency.appendNode("artifactId", coreArtifact)
+                dependency.appendNode("version", coreMavenVersion)
+                dependency.appendNode("scope", "provided")
+            }
         }
     }
 }
 
-val changelogText = layout.projectDirectory.file("CHANGELOG.md").asFile
-    .takeIf { it.isFile }?.readText()?.trim().orEmpty()
-    .ifEmpty { "no changelog." }
+val changelogText = file("CHANGELOG.md").readText().replace("\r\n", "\n")
+    .substringAfter("## $versionTag\n", "").substringBefore("\n## ").trim()
+
+val assertReleaseTag = tasks.register("assertReleaseTag") {
+    group = "publishing"
+    description = "Fails unless the tag being built is the version this branch builds."
+    doLast {
+        val ref = providers.environmentVariable("GITHUB_REF").orNull
+        check(ref == "refs/tags/$versionTag") {
+            "expected refs/tags/$versionTag to publish this build, got ${ref ?: "no ref"}"
+        }
+        check(changelogText.isNotBlank()) { "missing release notes for $versionTag" }
+        check(project.version.toString().length <= 32) { "Modrinth version number is too long" }
+    }
+}
+
+tasks.withType<PublishModTask>().configureEach {
+    dependsOn(assertReleaseTag)
+}
 
 publishMods {
     file = tasks.remapJar.get().archiveFile
-    additionalFiles.from(sourcesJar.archiveFile, tasks.jar)
+    additionalFiles.from(tasks.remapSourcesJar)
     changelog = changelogText
     type = when {
         mod_version.contains("SNAPSHOT",true) -> ALPHA
@@ -223,34 +240,28 @@ publishMods {
         mod_version.contains("beta",true) -> BETA
         else -> STABLE
     }
-    displayName = "$branch-$mod_version"
+    displayName = "Headless Fabric · Server · No UI · $mod_version"
     modLoaders.add(loader)
 
     modrinth {
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
+        environment = DEDICATED_SERVER_ONLY
         requires("fabric-language-kotlin","kotlinmcui")
-        minecraftVersionRange {
-            start = minecraft_version
-            end = minecraft_version
-        }
+        minecraftVersions.addAll(testedVersions)
     }
     curseforge {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
         requires("fabric-language-kotlin","kotlinmcui")
-        // Required on both sides: the core library declares this mod as a hard dependency.
-        client = true
+        client = false
         server = true
-        minecraftVersionRange {
-            start = minecraft_version
-            end = minecraft_version
-        }
+        minecraftVersions.addAll(testedVersions)
     }
     github {
         accessToken = providers.environmentVariable("GITHUB_TOKEN")
         repository = "2894638479/KotlinMCUI-backend"
-        commitish = providers.environmentVariable("GITHUB_SHA").orNull ?: branch
-        tagName = releaseTag
+        commitish = providers.environmentVariable("GITHUB_SHA").orNull ?: "headless-fabric"
+        tagName = versionTag
     }
 }

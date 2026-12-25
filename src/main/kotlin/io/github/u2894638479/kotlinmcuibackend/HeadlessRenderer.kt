@@ -37,9 +37,6 @@ internal object HeadlessRenderer : DslRootRenderer<Unit> {
     override val guiScale = 1.0
 
     context(renderParam: Unit)
-    override fun flush() {}
-
-    context(renderParam: Unit)
     override fun renderQuad(rect: Rect, lt: Color, rt: Color, lb: Color, rb: Color, image: ImageHolder?, uv: Rect?) {}
 
     context(renderParam: Unit)
