@@ -87,22 +87,28 @@ configurations.all {
     }
 }
 
-/** Kotlin and the framework's other runtime dependencies travel inside the jar. See tasks.jar. */
-val bundledKotlin by configurations.creating {
+// KFF 5.12.0 also uses Jar-in-Jar. Use matching coordinates so the loader can share a single
+// runtime with KFF when present, without requiring its language provider.
+val serializationJars = configurations.create("serializationJars") {
     isTransitive = false
 }
 
 dependencies {
-    // NeoForge supplies SLF4J and its binding. Bundle only the Kotlin runtime, not another logger.
     listOf(
         "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version",
         "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:$coroutines_version",
-        "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:$serialization_version",
-        "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:$serialization_version",
     ).forEach {
         implementation(it)
-        bundledKotlin(it)
+        jarJar(it)
     }
+    // KFF ships the unmodified serialization jars as file dependencies. ModDev identifies these
+    // by their JPMS module name and exact content hash, not their Maven coordinates.
+    listOf("core", "json").forEach {
+        val library = "org.jetbrains.kotlinx:kotlinx-serialization-$it-jvm:$serialization_version"
+        implementation(library)
+        serializationJars(library)
+    }
+    jarJar(files(serializationJars))
     // A sibling core checkout means we are developing against it, so quietly taking the published
     // version instead would build against a different core without saying so. Only a clean checkout
     // that has no sibling (CI, a fresh clone) may take the published coordinate.
@@ -147,11 +153,6 @@ sourcesJar.from("LICENSE")
 
 tasks.jar {
     from("LICENSE")
-    from({ bundledKotlin.map { zipTree(it) } }) {
-        exclude("META-INF/MANIFEST.MF", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
-        exclude("module-info.class", "META-INF/versions/*/module-info.class")
-    }
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
 tasks.processResources {
