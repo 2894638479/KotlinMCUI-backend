@@ -75,7 +75,7 @@ minecraft {
     copyIdeResources = true
 
     // No access transformer and no mixins: this backend never touches a Minecraft class, so the
-    // only run left is the dedicated server, which is the side this backend exists for.
+    // only run left is the dedicated server. This dev run configuration does not restrict installation.
     runs {
         create("server") {
             isClient = false
@@ -215,10 +215,10 @@ publishMods {
     modLoaders.add(loader)
 
     modrinth {
-        environment = DEDICATED_SERVER_ONLY
+        environment = CLIENT_OR_SERVER
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
-        requires("kotlinmcui", "kotlin-lang-forge", "preloading-tricks")
+        requires("kotlinmcui", "kotlin-lang-forge")
         minecraftVersionRange {
             start = minecraft_version
             end = minecraft_version
@@ -227,8 +227,8 @@ publishMods {
     curseforge {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
-        requires("kotlinmcui", "kotlinlangforge", "preloading-tricks")
-        client = false
+        requires("kotlinmcui", "kotlinlangforge")
+        client = true
         server = true
         minecraftVersionRange {
             start = minecraft_version
