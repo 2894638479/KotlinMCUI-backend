@@ -252,7 +252,7 @@ publishMods {
         environment = CLIENT_ONLY
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
-        requires("kotlin-lang-forge", "preloading-tricks", "kotlinmcui")
+        requires("kotlin-lang-forge", "kotlinmcui")
         minecraftVersionRange {
             start = minecraft_version
             end = minecraft_version
@@ -261,7 +261,7 @@ publishMods {
     curseforge {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
-        requires("kotlinlangforge", "preloading-tricks", "kotlinmcui")
+        requires("kotlinlangforge", "kotlinmcui")
         client = true
         server = false
         minecraftVersionRange {
