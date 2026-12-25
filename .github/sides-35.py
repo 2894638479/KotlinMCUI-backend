@@ -75,15 +75,24 @@ def curseforge():
     host = "minecraft.curseforge.com"
     headers = {"X-Api-Token": os.environ["CURSEFORGE_TOKEN"]}
     versions = request(host, "/api/game/versions", headers=headers)
+    types = request(host, "/api/game/version-types", headers=headers)
+
+    def version(name, category):
+        # Match CurseforgeVersions in Mod Publish Plugin 2.2.1: names alone are ambiguous.
+        valid = {t["id"] for t in types if t["slug"] == category
+                 or (category == "minecraft" and t["slug"].startswith("minecraft"))}
+        return next(v["id"] for v in versions if v["gameVersionTypeID"] in valid
+                    and v["name"].casefold() == name.casefold())
+
     games = {10601701: ["Fabric", "1.20.1", "26.2"], 10601791: ["NeoForge", "1.21.1"]}
     for item in targets.values():
         if "cf" not in item:
             continue
         fid = item["cf"]
-        ids = []
-        for name in [*games[fid], "Client", "Server"]:
-            value, = [v["id"] for v in versions if v["name"].casefold() == name.casefold()]
-            ids.append(value)
+        loader, *game = games[fid]
+        ids = [version(v, "minecraft") for v in game] + [version(loader, "modloader"),
+               version("Client", "environment"), version("Server", "environment")]
+        assert len(set(ids)) == len(ids)
         data = {"fileID": fid, "gameVersions": ids, "changelog": item["notes"], "changelogType": "markdown"}
         if fid == 10601701:
             data["displayName"] = "Headless Fabric · No UI · 1.0.0-alpha.35.1"
