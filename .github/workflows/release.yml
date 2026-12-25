@@ -4,10 +4,10 @@ name: release
 # there; the branch name never decides a release.
 #
 # Each branch builds a different jar and therefore has its own version and tag. The tag is
-# v<version> with the '+' separators turned into '-', e.g. v1.0.0-alpha.35.1-forge-kff-1.20.1.
+# v<version> with the '+' separators turned into '-', e.g. v1.0.0-alpha.35.1-forge-klf-1.20.1.
 on:
   push:
-    tags: ['v1.0.0-alpha.*.*-forge-kff-1.20.1']
+    tags: ['v1.0.0-alpha.*.*-forge-klf-1.20.1']
 
 # Two tags pushed together must not publish at the same time.
 concurrency:

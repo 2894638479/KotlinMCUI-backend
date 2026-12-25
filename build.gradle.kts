@@ -48,7 +48,7 @@ val loader = gradleProperty("loader")
 val loader_suffix = gradleProperty("loader_suffix")
 val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
-val kff_version = gradleProperty("kff_version")
+val klf_version = gradleProperty("klf_version")
 
 base.archivesName = archives_base_name
 
@@ -65,7 +65,6 @@ val branch = listOf(loader,loader_suffix)
 
 repositories {
     mavenCentral()
-    maven("https://thedarkcolour.github.io/KotlinForForge/")
     maven("https://jitpack.io")
 }
 
@@ -105,7 +104,6 @@ mixin {
 
 dependencies {
     minecraft("net.minecraftforge:forge:${minecraft_version}-${loader_version}")
-    implementation("thedarkcolour:kotlinforforge:${kff_version}")
     annotationProcessor("org.spongepowered:mixin:0.8.5:processor")
     // A sibling core checkout means we are developing against it, so quietly taking the published
     // version instead would build against a different core without saying so. Only a clean checkout
@@ -123,6 +121,8 @@ dependencies {
         logger.lifecycle("KotlinMCUI: using the local build at ${jarFile.path}")
         implementation(files(jarFile.path))
         compileOnly(files(sourceFile.path))
+        // The plain Core jar lacks Maven metadata for the coroutine API used by Utils.
+        compileOnly("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
     } else {
         logger.lifecycle("KotlinMCUI: no sibling core checkout, using JitPack v$kotlinmcui_version")
         implementation("$githubMavenGroup:$coreArtifact:$coreMavenVersion")
@@ -179,7 +179,7 @@ tasks.processResources {
         "loader" to loader,
         "loader_version" to loader_version,
         "loader_version_range" to loader_version_range,
-        "kff_version" to kff_version,
+        "klf_version" to klf_version,
     )
     inputs.properties(map)
     filesMatching("META-INF/mods.toml") { expand(map) }
@@ -188,6 +188,8 @@ tasks.processResources {
 
 // The Maven version and the release tag identify the same SRG build.
 val versionTag = "v$version".replace('+','-')
+// Modrinth limits version_number to 32 characters. Keep the full loader name everywhere else.
+val modrinthVersion = version.toString().replace("+forge+", "+fg+")
 
 publishing {
     publications.create<MavenPublication>("mavenJava") {
@@ -223,6 +225,7 @@ val assertReleaseTag = tasks.register("assertReleaseTag") {
         check(ref == "refs/tags/$versionTag") {
             "expected refs/tags/$versionTag to publish this build, got ${ref ?: "no ref"}"
         }
+        check(modrinthVersion.length <= 32) { "Modrinth version_number exceeds 32 characters: $modrinthVersion" }
         check(changelogText.isNotBlank()) { "missing release notes for $versionTag" }
     }
 }
@@ -245,9 +248,11 @@ publishMods {
     modLoaders.add(loader)
 
     modrinth {
+        version = modrinthVersion
+        environment = CLIENT_ONLY
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
-        requires("kotlin-for-forge","kotlinmcui")
+        requires("kotlin-lang-forge", "preloading-tricks", "kotlinmcui")
         minecraftVersionRange {
             start = minecraft_version
             end = minecraft_version
@@ -256,7 +261,7 @@ publishMods {
     curseforge {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
-        requires("kotlin-for-forge","kotlinmcui")
+        requires("kotlinlangforge", "preloading-tricks", "kotlinmcui")
         client = true
         server = false
         minecraftVersionRange {
