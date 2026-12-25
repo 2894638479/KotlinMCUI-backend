@@ -84,19 +84,18 @@ def curseforge():
         return next(v["id"] for v in versions if v["gameVersionTypeID"] in valid
                     and v["name"].casefold() == name.casefold())
 
-    games = {10601701: ["Fabric", "1.20.1", "26.2"], 10601791: ["NeoForge", "1.21.1"]}
-    for item in targets.values():
-        if "cf" not in item:
-            continue
-        fid = item["cf"]
-        loader, *game = games[fid]
-        ids = [version(v, "minecraft") for v in game] + [version(loader, "modloader"),
-               version("Client", "environment"), version("Server", "environment")]
-        assert len(set(ids)) == len(ids)
-        data = {"fileID": fid, "gameVersions": ids, "changelog": item["notes"], "changelogType": "markdown"}
-        if fid == 10601701:
-            data["displayName"] = "Headless Fabric · No UI · 1.0.0-alpha.35.1"
-        print(fid, ids, flush=True)
+    # Only the newly verified KLF standalone files. Do not repeat Fabric or NeoForge edits.
+    for fid, vid in [(10603534, "jxYhSF9B"), (10603573, "n5jN4A6M")]:
+        item = targets[vid]
+        data = {"fileID": fid, "relations": {"projects": [
+            {"slug": "kotlinmcui", "type": "requiredDependency"},
+            {"slug": "kotlinlangforge", "type": "requiredDependency"},
+        ]}}
+        if fid == 10603534:
+            data.update(gameVersions=[version("1.20.1", "minecraft"), version("Forge", "modloader"),
+                                      version("Client", "environment"), version("Server", "environment")],
+                        changelog=item["notes"], changelogType="markdown")
+        print(fid, data.get("gameVersions"), data["relations"], flush=True)
         body = ('--mcui35\r\nContent-Disposition: form-data; name="metadata"\r\n\r\n'
                 + json.dumps(data) + '\r\n--mcui35--\r\n').encode()
         reply = request(host, "/api/projects/1460645/update-file", "POST", body,
