@@ -6,17 +6,9 @@ import net.neoforged.fml.ModList
 import net.neoforged.fml.common.Mod
 
 /**
- * The headless backend's only entrypoint.
- *
- * NeoForge constructs it on a client and on a dedicated server alike, so metadata becomes readable
- * here and the runtime is installed immediately. The platform is then published, unless the window
- * backend is installed, in which case that mod publishes instead (asking for its id needs nothing
- * but the loader, which is the whole point of this backend being version independent). Mod
- * construction is the earliest point at which both facts hold, and no Minecraft class is touched
- * on the way.
- *
- * The root is built either way: it belongs to the backend that built it, so not publishing does
- * not take the tree away.
+ * The loader constructs this once. Discover entries with the actual side, then launch them only
+ * when this backend publishes the platform. Window publishes and launches for itself when present.
+ * The no-output root stays private to this backend in either case.
  */
 @Mod("kotlinmcuibackend")
 internal class Entry {
@@ -24,7 +16,8 @@ internal class Entry {
         DslRuntime.install { Metadata }
         if (ModList.get().isLoaded(WINDOW_MOD_ID)) {
             dslLogger.info("$WINDOW_MOD_ID is installed, so this backend yields the platform to it")
-        } else if (DslRuntime.start { Platform }) {
+        } else if (DslRuntime.start { HeadlessUtils }) {
+            DslRuntime.launch()
             dslLogger.info("headless backend published on ${Metadata.environment}")
         }
         Root.create()
