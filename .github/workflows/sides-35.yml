@@ -1,0 +1,29 @@
+name: Correct 35.1 release metadata
+on:
+  push:
+    branches: ['release/alpha.35.1-headless-metadata']
+    paths: ['.github/workflows/sides-35.yml', '.github/sides-35.py', '.github/sides-35.json']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  correct:
+    if: github.repository == '2894638479/KotlinMCUI-backend' && github.ref == 'refs/heads/release/alpha.35.1-headless-metadata'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Correct Modrinth versions in place
+        env:
+          MODRINTH_TOKEN: ${{ secrets.MODRINTH_TOKEN }}
+        run: python3 -I .github/sides-35.py modrinth
+      - name: Correct verified CurseForge files in place
+        env:
+          CURSEFORGE_TOKEN: ${{ secrets.CURSEFORGE_TOKEN }}
+        run: python3 -I .github/sides-35.py curseforge
