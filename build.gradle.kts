@@ -47,7 +47,7 @@ val coreMavenVersion = "v$kotlinmcui_version"
 base.archivesName = archives_base_name
 
 group = maven_group
-// One headless jar for both verified server versions.
+// One headless jar for both verified Minecraft versions.
 version = listOf(mod_version, "headless", loader).joinToString(separator = "+")
 val testedVersions = listOf(minecraft_version, "26.2")
 
@@ -221,13 +221,13 @@ publishMods {
         mod_version.contains("beta",true) -> BETA
         else -> STABLE
     }
-    displayName = "Headless Fabric · Server · No UI · $mod_version"
+    displayName = "Headless Fabric · No UI · $mod_version"
     modLoaders.add(loader)
 
     modrinth {
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
-        environment = DEDICATED_SERVER_ONLY
+        environment = CLIENT_OR_SERVER
         requires("fabric-language-kotlin","kotlinmcui")
         minecraftVersions.addAll(testedVersions)
     }
@@ -235,7 +235,7 @@ publishMods {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
         requires("fabric-language-kotlin","kotlinmcui")
-        client = false
+        client = true
         server = true
         minecraftVersions.addAll(testedVersions)
     }
