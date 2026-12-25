@@ -1,7 +1,5 @@
-# Forge's own loader, and deliberately so: this jar carries its Kotlin inside it, so no Kotlin
-# language adapter is registered, needed, or depended on.
-modLoader = "javafml"
-loaderVersion = "${loader_version_range}"
+modLoader = "klf"
+loaderVersion = "${klf_version_range}"
 issueTrackerURL = "${mod_issues}"
 license = "${license}"
 

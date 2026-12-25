@@ -2,6 +2,6 @@
 
 ## v1.0.0-alpha.35.1-headless-forge
 
-Minecraft 1.20.1 Forge 47.x 专用服务器后端，使用 Java 17。需要单独安装 KotlinMCUI Core `1.0.0-alpha.35.1` 或 SPI 35 的更高修订版。已内置 Kotlin 运行库，无需 Kotlin for Forge。不要与客户端后端同装。
+Minecraft 1.20.1 Forge 47.x 专用服务器后端，使用 Java 17。请单独安装 KotlinMCUI Core `1.0.0-alpha.35.1` 或 SPI 35 的更高修订版、KotlinLangForge（KLF，推荐 `2.15.0-k2.4.20-2.0+forge`）和 Preloading Tricks 4.0.1。Kotlin for Forge（KFF）不能替代 KLF。不要与客户端后端同装。
 
-For Minecraft 1.20.1 dedicated servers on Forge 47.x and Java 17. Install KotlinMCUI Core `1.0.0-alpha.35.1` or a later SPI 35 revision separately. Includes the Kotlin runtime; Kotlin for Forge is not required. Do not install alongside a client backend.
+For Minecraft 1.20.1 dedicated servers on Forge 47.x and Java 17. Install KotlinMCUI Core `1.0.0-alpha.35.1` or a later SPI 35 revision, KotlinLangForge (KLF, recommended `2.15.0-k2.4.20-2.0+forge`) and Preloading Tricks 4.0.1 separately. Kotlin for Forge (KFF) is not a substitute for KLF. Do not install alongside a client backend.

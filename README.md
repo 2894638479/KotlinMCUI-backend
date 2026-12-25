@@ -1,21 +1,23 @@
-# KotlinMCUI Headless · Minecraft 1.20.1 Forge
+# KotlinMCUI Headless · Minecraft 1.20.1 Forge · KLF
 
 用于 Forge 47.x 专用服务器（Java 17）。本分支基于 Forge 47.4.6 构建，不声明其他游戏版本。它负责加载 KotlinMCUI 服务端入口，不创建窗口、不渲染页面，也不采集输入。
 
 ## 安装
 
-将以下两个文件放到服务器的 `mods` 目录：
+将以下四个文件放到服务器的 `mods` 目录：
 
 - `KotlinMCUI-backend-1.0.0-alpha.35.1+headless+forge.jar`，不要使用 `-sources.jar`。
 - KotlinMCUI Core `1.0.0-alpha.35.1` 或同代更高修订版，运行时范围为 `[1.0.0-alpha.35.1,1.0.0-alpha.36)`。
+- [KotlinLangForge（KLF）](https://modrinth.com/mod/kotlin-lang-forge/version/65n5joUb) 的 Forge 2.0 线发行包，语言提供器范围为 `[2.15.0,3)`。推荐已验证的 `KotlinLangForge-kff-compat-2.15.0-k2.4.20-2.0+forge.jar`。
+- [Preloading Tricks 4.0.1](https://modrinth.com/mod/preloading-tricks/version/IaZWHLw3) 主文件 `preloading-tricks-4.0.1.jar`。
 
-本包使用 JavaFML，内含 Kotlin 标准库、协程和序列化运行库，日志由 Forge 提供。无需 Kotlin for Forge。其他模组若也提供这些 Kotlin 库，可能产生重复包冲突；本组合以不另装 Kotlin 运行库为准。
+KLF 提供 Kotlin 标准库、协程和序列化运行库，后端不再内嵌这些库。Kotlin for Forge（KFF）不能替代 KLF。若没有其他模组需要 KFF，不必安装它。上述组合已在 Forge 47.4.6 专服测试，也验证了与 KFF 4.12.0 同装的情况。
 
-客户端后端和本后端使用相同的模组 ID，不能同装。若使用已内嵌 Core 的整合包，则不要再安装上述两个单包。
+客户端后端和本后端使用相同的模组 ID，不能同装。若使用已内嵌 Core 的整合包，则不要再安装 Core 和后端单包，仍须安装 KLF 和 Preloading Tricks。
 
 ## 开发与发布
 
-使用 JDK 17 执行 `./gradlew build publishToMavenLocal`。编译使用公开 JitPack 坐标，不读取同级 Core 源码或构建目录。示例：
+使用 JDK 17 执行 `./gradlew build publishToMavenLocal`。编译使用公开 JitPack 坐标，不读取同级 Core 源码或构建目录。开发服务器也须按上文安装 KLF 和 Preloading Tricks。消费方声明示例：
 
 ```kotlin
 repositories { maven("https://jitpack.io") }

@@ -40,7 +40,7 @@ val icon = gradleProperty("icon")
 
 val kotlin_version = gradleProperty("kotlin_version")
 val coroutines_version = gradleProperty("coroutines_version")
-val serialization_version = gradleProperty("serialization_version")
+val klf_version_range = gradleProperty("klf_version_range")
 val java_version = gradleProperty("java_version")
 val toolkit_version = gradleProperty("toolkit_version")
 val minecraft_version = gradleProperty("minecraft_version")
@@ -91,23 +91,10 @@ minecraft {
     }
 }
 
-// The dedicated server has no Kotlin language adapter. Package exactly these JVM libraries;
-// Forge provides SLF4J, and a second exported copy would conflict on its module path.
-val bundledKotlin by configurations.creating {
-    isTransitive = false
-}
-
 dependencies {
     minecraft("net.minecraftforge:forge:${minecraft_version}-${loader_version}")
-    listOf(
-        "org.jetbrains.kotlin:kotlin-stdlib:$kotlin_version",
-        "org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:$coroutines_version",
-        "org.jetbrains.kotlinx:kotlinx-serialization-core-jvm:$serialization_version",
-        "org.jetbrains.kotlinx:kotlinx-serialization-json-jvm:$serialization_version",
-    ).forEach {
-        implementation(it)
-        bundledKotlin(it)
-    }
+    // KLF supplies the Kotlin runtime in the server process. Do not bundle a second copy.
+    compileOnly("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:$coroutines_version")
     implementation("$githubMavenGroup:$coreArtifact:$coreMavenVersion")
 }
 
@@ -135,14 +122,6 @@ sourcesJar.from("LICENSE")
 
 tasks.jar {
     from("LICENSE")
-    // Read through `elements` rather than iterating the configuration directly: a Configuration is
-    // an Iterable<File>, so the obvious `bundledKotlin.map { zipTree(it) }` resolves it right there
-    // during configuration. ForgeGradle adds a content filter to a repository of its own in
-    // afterEvaluate, and Gradle rejects that once any resolution has already observed it.
-    from(bundledKotlin.elements.map { jars -> jars.map { zipTree(it.asFile) } }) {
-        exclude("module-info.class", "META-INF/versions/**/module-info.class", "META-INF/MANIFEST.MF", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
-    }
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     finalizedBy("reobfJar")
 }
 
@@ -166,6 +145,7 @@ tasks.processResources {
         "kotlinmcui_version_range" to kotlinmcui_version_range,
         "minecraft_version" to minecraft_version,
         "minecraft_version_range" to minecraft_version_range,
+        "klf_version_range" to klf_version_range,
         "loader" to loader,
         "loader_version" to loader_version,
         "loader_version_range" to loader_version_range,
@@ -231,14 +211,14 @@ publishMods {
         mod_version.contains("beta",true) -> BETA
         else -> STABLE
     }
-    displayName = "$branch-$mod_version"
+    displayName = "Headless Forge $minecraft_version (KLF) - $mod_version"
     modLoaders.add(loader)
 
     modrinth {
         environment = DEDICATED_SERVER_ONLY
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
-        requires("kotlinmcui")
+        requires("kotlinmcui", "kotlin-lang-forge", "preloading-tricks")
         minecraftVersionRange {
             start = minecraft_version
             end = minecraft_version
@@ -247,7 +227,7 @@ publishMods {
     curseforge {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
-        requires("kotlinmcui")
+        requires("kotlinmcui", "kotlinlangforge", "preloading-tricks")
         client = false
         server = true
         minecraftVersionRange {
