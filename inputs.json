@@ -1,9 +1,5 @@
 {
   "kotlinmcui-1.0.0-alpha.35.1.jar": "1cef74bd8487fc30cb55bca693f37b2fe5c49c2bacef17f013bf33bce6fd076b",
-  "KotlinMCUI-backend-1.0.0-alpha.35.1+fabric+1.20.1.jar": "181f6e91bf39216e19dfb88e55d07016dd0a2c308373b9380090a9ce5e47b44d",
-  "KotlinMCUI-backend-1.0.0-alpha.35.1+fabric+26.2.jar": "d20e6211bc3fb56aa64ce2ff408ef232d79d2efdffd5d8a8d2ca076f9ea396f7",
-  "KotlinMCUI-backend-1.0.0-alpha.35.1+forge+kff+1.20.1.jar": "3a6eb139371df1e4e96731bfb38d9a807647b23a4ca0c86b6c30eb64ef34bf4a",
-  "KotlinMCUI-backend-1.0.0-alpha.35.1+neo+kff+1.21.1.jar": "e107ca52f8c6dfd189bc2d3892ece0cf1303c72e1a920330ca7ef822e783bbdd",
-  "KotlinMCUI-backend-1.0.0-alpha.35.1+headless+fabric.jar": "cee7e11219b19f46be6ce3ca9bc071b96ea8c06bf61e91b633324059ac723ea7",
-  "KotlinMCUI-backend-1.0.0-alpha.35.1+headless+neoforge.jar": "35f1a14a81c55c5e367622fa7f1483e4ca92c22b1a849a1a041da76f64a21b55"
+  "KotlinMCUI-backend-1.0.0-alpha.35.1+forge+klf+1.20.1.jar": "96556a65dcebb22a0c791effad6a8f0c80f033bb12cfc71080d7a6ba35951475",
+  "KotlinMCUI-backend-1.0.0-alpha.35.1+headless+forge.jar": "2b6fd6167e34c33cb954aa57dc88f4fdd53bb273a813590a3e10310b47248df4"
 }

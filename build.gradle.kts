@@ -5,59 +5,36 @@ plugins {
 }
 
 val release = "1.0.0-alpha.35.1"
-val tag = "v$release-bundles"
+val tag = "v$release-bundles-forge-klf"
 val publishing = providers.gradleProperty("upload").orNull == "true"
 if (publishing) {
     check(System.getenv("GITHUB_REF") == "refs/tags/$tag")
     check(System.getenv("GITHUB_REPOSITORY") == "2894638479/KotlinMCUI-backend")
 }
 
-data class Bundle(val suffix: String, val loaderName: String, val games: List<String>, val shortId: String)
-
-val bundles = listOf(
-    Bundle("headless+fabric", "fabric", listOf("1.20.1", "26.2"), "hl+fabric"),
-    Bundle("headless+neoforge", "neoforge", listOf("1.21.1"), "hl+neo"),
-    Bundle("fabric+1.20.1", "fabric", listOf("1.20.1"), "fab+1.20.1"),
-    Bundle("fabric+26.2", "fabric", listOf("26.2"), "fab+26.2"),
-    Bundle("forge+kff+1.20.1", "forge", listOf("1.20.1"), "fg+kff+1.20.1"),
-    Bundle("neo+kff+1.21.1", "neoforge", listOf("1.21.1"), "nf+kff+1.21.1"),
+val bundles = mapOf(
+    "headless+forge" to "hl+forge",
+    "forge+klf+1.20.1" to "fg+klf+1.20.1",
 )
 
 publishMods {
     dryRun = !publishing
     type = ALPHA
-    for ((suffix, loaderName, games, shortId) in bundles) {
+    for ((suffix, shortId) in bundles) {
         val headless = suffix.startsWith("headless+")
-        val fabric = loaderName == "fabric"
         val jar = layout.projectDirectory.file("build/bundles/KotlinMCUI-bundle-$release+$suffix.jar")
         val id = suffix.replace("+", "_").replace(".", "_")
         val side = if (headless) "Headless server" else "Client"
-        val loaderTitle = when (loaderName) {
-            "fabric" -> "Fabric"
-            "forge" -> "Forge"
-            else -> "NeoForge"
-        }
-        val title = "$side · Core + $loaderTitle ${games.joinToString(" / ")} · $release"
-        val dependencies = when {
-            fabric && headless -> arrayOf("fabric-language-kotlin")
-            fabric -> arrayOf("fabric-api", "fabric-language-kotlin")
-            headless && loaderName == "neoforge" -> emptyArray()
-            else -> arrayOf("kotlin-for-forge")
-        }
-        val provider = when {
-            fabric -> "Fabric Loader ≥ 0.19.5, Fabric Language Kotlin ≥ 1.14.1+kotlin.2.4.20"
-            headless && loaderName == "neoforge" -> "NeoForge 21.1.x; verified with and without KFF 5.12.0"
-            loaderName == "forge" -> "Forge 47.x, Kotlin for Forge ≥ 4.12.0 (4.x)"
-            else -> "NeoForge 21.1.x, Kotlin for Forge ≥ 5.12.0 (5.x)"
-        }
+        val title = "$side · Core + Forge 1.20.1 · KLF · $release"
         val notes = """
             $title
 
             Includes KotlinMCUI Core and the backend. Install this **instead of** both standalone jars.
             已含 Core 和后端。用本文件替换两个分包，不要重复安装。
             ${if (headless) "Dedicated server only. No GUI. 仅用于无界面专服。" else "Game client only. 仅用于游戏客户端。"}
-            External dependencies / 外部前置: ${dependencies.joinToString().ifEmpty { "none / 无" }}.
-            $provider
+            Requires / 必装: KotlinLangForge (KLF, Forge 2.0 line) + Preloading Tricks.
+            Tested / 实测: Forge 47.4.6, KLF 2.15.0-k2.4.20-2.0+forge, Preloading Tricks 4.0.1.
+            Kotlin for Forge (KFF) is not required. 不需要 KFF；其他模组需要时请保留。
         """.trimIndent()
 
         modrinth("modrinth_$id") {
@@ -67,12 +44,11 @@ publishMods {
             version = "$release+b+$shortId".also { require(it.length <= 32) }
             displayName = title
             changelog = notes
-            modLoaders.add(loaderName)
-            minecraftVersions.addAll(games)
+            modLoaders.add("forge")
+            minecraftVersions.add("1.20.1")
             environment = if (headless) DEDICATED_SERVER_ONLY else CLIENT_ONLY
             embeds("kotlinmcui")
-            if (dependencies.isNotEmpty()) requires(*dependencies)
-            if (fabric && !headless) optional("modmenu")
+            requires("kotlin-lang-forge", "preloading-tricks")
         }
         curseforge("curseforge_$id") {
             accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
@@ -81,13 +57,12 @@ publishMods {
             version = "$release+bundle+$suffix"
             displayName = title
             changelog = notes
-            modLoaders.add(loaderName)
-            minecraftVersions.addAll(games)
+            modLoaders.add("forge")
+            minecraftVersions.add("1.20.1")
             client = !headless
             server = headless
             embeds("kotlinmcui")
-            if (dependencies.isNotEmpty()) requires(*dependencies)
-            if (fabric && !headless) optional("modmenu")
+            requires("kotlinlangforge", "preloading-tricks")
         }
     }
 }

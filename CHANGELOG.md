@@ -1,19 +1,15 @@
-## v1.0.0-alpha.35.1-bundles
+## v1.0.0-alpha.35.1-bundles-forge-klf
 
-Install **one** bundle in `mods/` for your game, loader and side. Each includes KotlinMCUI Core **35.1** and one backend **35.1**. Remove both standalone jars first. Install the external dependencies separately.
+**Forge 1.20.1 · Java 17 · Core 35.1 + backend 35.1.** Install ONE bundle instead of the two standalone jars. 两种整合包按用途二选一，已含 Core 与后端，请勿再装分包。
 
-按游戏版本、加载器和用途**只选一行**，下载整合包放入 `mods/`。已包含 Core 和后端各一份，请先移除两个分包。仍需安装表中列出的外部前置。
+| Side / 用途 | Core + backend / 整合包 | Backend only / 单后端 |
+| --- | --- | --- |
+| Client / 游戏客户端 | [Client · KLF](https://github.com/2894638479/KotlinMCUI-backend/releases/download/v1.0.0-alpha.35.1-bundles-forge-klf/KotlinMCUI-bundle-1.0.0-alpha.35.1%2Bforge%2Bklf%2B1.20.1.jar) | [Client backend](https://github.com/2894638479/KotlinMCUI-backend/releases/tag/v1.0.0-alpha.35.1-forge-klf-1.20.1) |
+| Headless / 无界面专服 | [Headless · KLF](https://github.com/2894638479/KotlinMCUI-backend/releases/download/v1.0.0-alpha.35.1-bundles-forge-klf/KotlinMCUI-bundle-1.0.0-alpha.35.1%2Bheadless%2Bforge.jar) | [Headless backend](https://github.com/2894638479/KotlinMCUI-backend/releases/tag/v1.0.0-alpha.35.1-headless-forge) |
 
-| Side / 用途 | Minecraft | Loader | Required / 必装前置 | Core + backend | Backend only |
-| --- | --- | --- | --- | --- | --- |
-| Client · 客户端 | 1.20.1 | Fabric | Fabric API, FLK | [整合包 · Bundle](https://github.com/2894638479/KotlinMCUI-backend/releases/download/v1.0.0-alpha.35.1-bundles/KotlinMCUI-bundle-1.0.0-alpha.35.1%2Bfabric%2B1.20.1.jar) | [后端分包](https://github.com/2894638479/KotlinMCUI-backend/releases/tag/v1.0.0-alpha.35.1-fabric-1.20.1) |
-| Client · 客户端 | 26.2 | Fabric | Fabric API, FLK | [整合包 · Bundle](https://github.com/2894638479/KotlinMCUI-backend/releases/download/v1.0.0-alpha.35.1-bundles/KotlinMCUI-bundle-1.0.0-alpha.35.1%2Bfabric%2B26.2.jar) | [后端分包](https://github.com/2894638479/KotlinMCUI-backend/releases/tag/v1.0.0-alpha.35.1-fabric-26.2) |
-| Client · 客户端 | 1.20.1 | Forge 47.x | KFF ≥ 4.12.0 (4.x) | [整合包 · Bundle](https://github.com/2894638479/KotlinMCUI-backend/releases/download/v1.0.0-alpha.35.1-bundles/KotlinMCUI-bundle-1.0.0-alpha.35.1%2Bforge%2Bkff%2B1.20.1.jar) | [后端分包](https://github.com/2894638479/KotlinMCUI-backend/releases/tag/v1.0.0-alpha.35.1-forge-kff-1.20.1) |
-| Client · 客户端 | 1.21.1 | NeoForge 21.1.x | KFF ≥ 5.12.0 (5.x) | [整合包 · Bundle](https://github.com/2894638479/KotlinMCUI-backend/releases/download/v1.0.0-alpha.35.1-bundles/KotlinMCUI-bundle-1.0.0-alpha.35.1%2Bneo%2Bkff%2B1.21.1.jar) | [后端分包](https://github.com/2894638479/KotlinMCUI-backend/releases/tag/v1.0.0-alpha.35.1-neo-kff-1.21.1) |
-| Headless · 专服 | 1.20.1 / 26.2 | Fabric | FLK | [整合包 · Bundle](https://github.com/2894638479/KotlinMCUI-backend/releases/download/v1.0.0-alpha.35.1-bundles/KotlinMCUI-bundle-1.0.0-alpha.35.1%2Bheadless%2Bfabric.jar) | [后端分包](https://github.com/2894638479/KotlinMCUI-backend/releases/tag/v1.0.0-alpha.35.1-headless-fabric) |
-| Headless · 专服 | 1.21.1 | NeoForge 21.1.x | None · 无 | [整合包 · Bundle](https://github.com/2894638479/KotlinMCUI-backend/releases/download/v1.0.0-alpha.35.1-bundles/KotlinMCUI-bundle-1.0.0-alpha.35.1%2Bheadless%2Bneoforge.jar) | [后端分包](https://github.com/2894638479/KotlinMCUI-backend/releases/tag/v1.0.0-alpha.35.1-headless-neoforge) |
+**Required / 两种装法均需另装**: [KotlinLangForge](https://modrinth.com/mod/kotlin-lang-forge/version/65n5joUb) + [Preloading Tricks](https://modrinth.com/mod/preloading-tricks/version/IaZWHLw3). Tested / 实测：Forge 47.4.6, KLF `2.15.0-k2.4.20-2.0+forge`, Preloading Tricks `4.0.1`.
 
-- **FLK**: [Fabric Language Kotlin](https://modrinth.com/mod/fabric-language-kotlin) ≥ `1.14.1+kotlin.2.4.20`; Fabric Loader ≥ 0.19.5. [Fabric API](https://modrinth.com/mod/fabric-api) is required for the client only. Mod Menu is optional. Fabric 专服无须 Fabric API。
-- **KFF**: [Kotlin for Forge](https://www.curseforge.com/minecraft/mc-mods/kotlin-for-forge). NeoForge **Headless** was tested both with and without KFF 5.12.0. NeoForge 专服无需另装 KFF，客户端仍需要。
-- **Headless**: only for dedicated servers that need KotlinMCUI entries, not a GUI. 仅供需要运行 KotlinMCUI 入口的专服使用，没有界面。不要把客户端后端装进专服。
-- **Separate jars / 分开安装**: [Core only · 单 Core](https://github.com/2894638479/KotlinMCUI/releases/tag/v1.0.0-alpha.35.1) + one standalone backend above. For development, keep using the separate Maven coordinates. 开发依赖仍用分包坐标。
+- The tested KLF file is named `KotlinLangForge-kff-compat-…jar`. KFF itself is not required. 请选择文件名含 `kff-compat` 的 KLF，无需另装 KFF；如其他模组依赖 KFF，请保留。
+- Install Headless only on dedicated servers that need KotlinMCUI. 仅在专服需要 KotlinMCUI 入口时安装 Headless。
+- For separate jars or development use [Core only / 单 Core](https://github.com/2894638479/KotlinMCUI/releases/tag/v1.0.0-alpha.35.1) + the corresponding backend above.
+- [Fabric, NeoForge and the original Forge KFF client / 其他整合包](https://github.com/2894638479/KotlinMCUI-backend/releases/tag/v1.0.0-alpha.35.1-bundles). The KFF client still requires KFF. 原版 Forge KFF 客户端仍需 KFF，不能仅替换语言提供者。
