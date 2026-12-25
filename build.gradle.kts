@@ -64,7 +64,7 @@ repositories {
 neoForge {
     version = loader_version
     // No mixins: this backend never touches a Minecraft class, so the only run left is the
-    // dedicated server, which is the side this backend exists for.
+    // dedicated server. This dev run configuration does not restrict installation.
     runs {
         create("server") {
             server()
@@ -247,7 +247,7 @@ publishMods {
         projectId = "FjVgWB2Y"
         // Modrinth limits version_number to 32 characters. Keep the full target everywhere else.
         version = "$mod_version+headless+neo".also { require(it.length <= 32) }
-        environment = DEDICATED_SERVER_ONLY
+        environment = CLIENT_OR_SERVER
         requires("kotlinmcui")
         minecraftVersions.add(minecraft_version)
     }
@@ -255,7 +255,7 @@ publishMods {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
         requires("kotlinmcui")
-        client = false
+        client = true
         server = true
         minecraftVersions.add(minecraft_version)
     }
