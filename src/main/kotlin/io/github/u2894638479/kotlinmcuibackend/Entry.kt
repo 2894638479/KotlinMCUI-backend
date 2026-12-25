@@ -10,8 +10,7 @@ import net.minecraftforge.fml.common.Mod
  *
  * Forge constructs it on a client and on a dedicated server alike, so metadata becomes readable
  * here and the runtime is installed immediately. The platform is then published, unless the window
- * backend is installed, in which case that mod publishes instead (asking for its id needs nothing
- * but the loader, which is the whole point of this backend being version independent). Mod
+ * backend is installed, in which case that mod publishes instead. Mod
  * construction is the earliest point at which both facts hold, and no Minecraft class is touched
  * on the way.
  *
@@ -24,7 +23,8 @@ internal class Entry {
         DslRuntime.install { Metadata }
         if (ModList.get().isLoaded(WINDOW_MOD_ID)) {
             dslLogger.info("$WINDOW_MOD_ID is installed, so this backend yields the platform to it")
-        } else if (DslRuntime.start { Platform }) {
+        } else if (DslRuntime.start { HeadlessUtils }) {
+            DslRuntime.launch()
             dslLogger.info("headless backend published on ${Metadata.environment}")
         }
         Root.create()

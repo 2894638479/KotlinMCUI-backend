@@ -18,8 +18,13 @@ import java.util.concurrent.Executors
  */
 internal object HeadlessUtils : DslPlatformUtils, DslRootUtils {
     /** One thread for everything the framework runs "on the UI thread"; there is no other. */
+    @Volatile
+    private var sessionThread: Thread? = null
+
+    override val isOnSessionThread get() = Thread.currentThread() === sessionThread
+
     private val executor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "kotlinmcui-headless").apply { isDaemon = true }
+        Thread(runnable, "kotlinmcui-headless").apply { isDaemon = true; sessionThread = this }
     }
 
     override val sessionDispatcher: CoroutineDispatcher = executor.asCoroutineDispatcher()
@@ -33,9 +38,13 @@ internal object HeadlessUtils : DslPlatformUtils, DslRootUtils {
 
     override val isInWorld = false
 
-    override fun loadLocalImage(file: File) = ImageHolder.empty
+    override fun localImage(file: File) = ImageHolder.empty
 
-    override fun forceLoadLocalImage(file: File) = ImageHolder.empty
+    override fun remoteImage(url: String) = ImageHolder.empty
+
+    override fun reloadLocalImage(file: File) {}
+
+    override fun reloadRemoteImage(url: String) {}
 
     override fun playButtonSound() {}
 
