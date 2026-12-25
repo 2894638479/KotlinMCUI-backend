@@ -24,7 +24,7 @@
     },
     "depends": {
         "fabricloader": "${loader_version_range}",
-        "minecraft": "*",
+        "minecraft": "${minecraft_version_range}",
         "java": ">=8",
         "fabric-language-kotlin": ">=${fabric_kotlin_version}",
         "kotlinmcui": "${kotlinmcui_version_range}"

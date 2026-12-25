@@ -30,12 +30,12 @@ val mod_curseforge = gradleProperty("mod_curseforge")
 val icon = gradleProperty("icon")
 
 val kotlin_version = gradleProperty("kotlin_version")
-val slf4j_version = gradleProperty("slf4j_version")
 val java_version = gradleProperty("java_version")
 val toolkit_version = gradleProperty("toolkit_version")
 val kotlinmcui_version = "$versionLine.$spi.1"
 val kotlinmcui_version_range = ">=$kotlinmcui_version <$versionLine.${spi + 1}"
 val minecraft_version = gradleProperty("minecraft_version")
+val minecraft_version_range = gradleProperty("minecraft_version_range")
 val loader = gradleProperty("loader")
 val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
@@ -75,27 +75,14 @@ configurations.all {
     }
 }
 
-/** Only slf4j travels inside the jar; the Kotlin runtime comes from the language loader. See
- *  tasks.jar. */
-val bundledRuntime = configurations.create("bundledRuntime")
-
 dependencies {
     minecraft("com.mojang:minecraft:$minecraft_version")
     mappings(loom.officialMojangMappings())
     modImplementation("net.fabricmc:fabric-loader:$loader_version")
     // FLK supplies Kotlin, coroutines and serialization.
     modImplementation("net.fabricmc:fabric-language-kotlin:$fabric_kotlin_version")
-    // slf4j is the one runtime piece neither the loader nor the language loader brings, and the game
-    // only started shipping it around 1.17: on 1.14 and 1.16 the framework's logger cannot even
-    // initialise without it. The pair is about fifty kilobytes, and a bundled copy is harmless on
-    // Fabric - the whole 1.14 to 26.3 range was run with it before this.
-    listOf(
-        "org.slf4j:slf4j-api:$slf4j_version",
-        "org.slf4j:slf4j-jdk14:$slf4j_version",
-    ).forEach {
-        implementation(it)
-        bundledRuntime(it)
-    }
+    // Minecraft 1.20.1 and later supply SLF4J and its provider. Bundling another provider
+    // makes the game select between two logging implementations.
     // A sibling core checkout means we are developing against it, so quietly taking the published
     // version instead would build against a different core without saying so. Only a clean checkout
     // that has no sibling (CI, a fresh clone) may take the published coordinate.
@@ -148,13 +135,6 @@ sourcesJar.from("LICENSE")
 
 tasks.jar {
     from("LICENSE")
-    // Unpacked, not nested: the old game versions have no slf4j of their own, and every loader puts
-    // a mod's own jar on its classpath, so the classes are visible to this mod and to the framework
-    // it loads.
-    from(bundledRuntime.map { zipTree(it) }) {
-        exclude("META-INF/MANIFEST.MF", "META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
-    }
-    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 }
 
 tasks.processResources {
@@ -176,6 +156,7 @@ tasks.processResources {
         "kotlinmcui_version" to kotlinmcui_version,
         "kotlinmcui_version_range" to kotlinmcui_version_range,
         "minecraft_version" to minecraft_version,
+        "minecraft_version_range" to minecraft_version_range,
         "loader" to loader,
         "loader_version" to loader_version,
         "loader_version_range" to loader_version_range,
