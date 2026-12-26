@@ -1,5 +1,5 @@
-modLoader = "klf"
-loaderVersion = "${klf_version_range}"
+modLoader = "kotlinforforge"
+loaderVersion = "${kff_version_range}"
 issueTrackerURL = "${mod_issues}"
 license = "${license}"
 

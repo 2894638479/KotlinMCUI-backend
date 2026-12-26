@@ -40,11 +40,12 @@ val icon = gradleProperty("icon")
 
 val kotlin_version = gradleProperty("kotlin_version")
 val coroutines_version = gradleProperty("coroutines_version")
-val klf_version_range = gradleProperty("klf_version_range")
+val kff_version_range = gradleProperty("kff_version_range")
 val java_version = gradleProperty("java_version")
 val toolkit_version = gradleProperty("toolkit_version")
 val minecraft_version = gradleProperty("minecraft_version")
-val minecraft_version_range = gradleProperty("minecraft_version_range")
+val minecraft_versions = gradleProperty("minecraft_versions").split(',')
+val minecraft_version_range = "[${minecraft_versions.first()},${minecraft_versions.last()}]"
 val loader = gradleProperty("loader")
 val loader_version = gradleProperty("loader_version")
 val loader_version_range = gradleProperty("loader_version_range")
@@ -52,10 +53,11 @@ val loader_version_range = gradleProperty("loader_version_range")
 base.archivesName = archives_base_name
 
 group = maven_group
-// Headless artifacts use the loader name; supported game versions are pinned in mods.toml.
-version = listOf(mod_version, "headless", loader).joinToString(separator = "+")
+// The compilation target stays fixed; the release list defines the supported game range.
+version = listOf(mod_version, "headless", loader, "kff").joinToString(separator = "+")
 
-val branch = "headless-$loader"
+val modrinthVersion = version.toString().replace("+headless+", "+hl+")
+val branch = "headless-$loader-kff"
 
 repositories {
     mavenCentral()
@@ -93,7 +95,7 @@ minecraft {
 
 dependencies {
     minecraft("net.minecraftforge:forge:${minecraft_version}-${loader_version}")
-    // KLF supplies the Kotlin runtime in the server process. Do not bundle a second copy.
+    // KFF supplies the Kotlin runtime on both sides. Do not bundle a second copy.
     compileOnly("org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm:$coroutines_version")
     implementation("$githubMavenGroup:$coreArtifact:$coreMavenVersion")
 }
@@ -145,7 +147,7 @@ tasks.processResources {
         "kotlinmcui_version_range" to kotlinmcui_version_range,
         "minecraft_version" to minecraft_version,
         "minecraft_version_range" to minecraft_version_range,
-        "klf_version_range" to klf_version_range,
+        "kff_version_range" to kff_version_range,
         "loader" to loader,
         "loader_version" to loader_version,
         "loader_version_range" to loader_version_range,
@@ -192,7 +194,7 @@ val assertReleaseTag = tasks.register("assertReleaseTag") {
         check(ref == "refs/tags/$versionTag") {
             "expected refs/tags/$versionTag to publish this build, got ${ref ?: "no ref"}"
         }
-        check(project.version.toString().length <= 32) { "Modrinth version_number exceeds 32 characters: ${project.version}" }
+        check(modrinthVersion.length <= 32) { "Modrinth version_number exceeds 32 characters: $modrinthVersion" }
         check(changelogText.isNotBlank()) { "missing release notes for $versionTag" }
     }
 }
@@ -211,29 +213,24 @@ publishMods {
         mod_version.contains("beta",true) -> BETA
         else -> STABLE
     }
-    displayName = "Headless Forge $minecraft_version (KLF) - $mod_version"
+    displayName = "Headless Forge ${minecraft_versions.first()}–${minecraft_versions.last()} (KFF) - $mod_version"
     modLoaders.add(loader)
 
     modrinth {
+        version = modrinthVersion
         environment = CLIENT_OR_SERVER
         accessToken = providers.environmentVariable("MODRINTH_TOKEN")
         projectId = "FjVgWB2Y"
-        requires("kotlinmcui", "kotlin-lang-forge")
-        minecraftVersionRange {
-            start = minecraft_version
-            end = minecraft_version
-        }
+        requires("kotlinmcui", "kotlin-for-forge")
+        minecraftVersions.addAll(minecraft_versions)
     }
     curseforge {
         accessToken = providers.environmentVariable("CURSEFORGE_TOKEN")
         projectId = "1460645"
-        requires("kotlinmcui", "kotlinlangforge")
+        requires("kotlinmcui", "kotlin-for-forge")
         client = true
         server = true
-        minecraftVersionRange {
-            start = minecraft_version
-            end = minecraft_version
-        }
+        minecraftVersions.addAll(minecraft_versions)
     }
     github {
         accessToken = providers.environmentVariable("GITHUB_TOKEN")

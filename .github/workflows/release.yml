@@ -4,10 +4,10 @@ name: release
 # there; the branch name never decides a release.
 #
 # Each branch builds a different jar and therefore has its own version and tag. The tag is
-# v<version> with the '+' separators turned into '-', e.g. v1.0.0-alpha.35.1-headless-forge.
+# v<version> with the '+' separators turned into '-', e.g. v1.0.0-alpha.35.1-headless-forge-kff.
 on:
   push:
-    tags: ['v1.0.0-alpha.*.*-headless-forge']
+    tags: ['v1.0.0-alpha.*.*-headless-forge-kff']
 
 # Two tags pushed together must not publish at the same time.
 concurrency:
